@@ -351,6 +351,9 @@ func (h *handler) stripeSubscriptionPreview(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !requireVerifiedEmailForBilling(c, user) {
+		return
+	}
 	if h.isReadOnlyAccount(user) {
 		respondError(c, 403, "read_only_account", "demo account is read-only")
 		return
@@ -469,6 +472,9 @@ func retryableSubscriptionPurchase(op *store.FinanceOperation) bool {
 func (h *handler) stripeSubscriptionRetry(c *gin.Context) {
 	user, ok := h.requireAuthenticatedUser(c)
 	if !ok {
+		return
+	}
+	if !requireVerifiedEmailForBilling(c, user) {
 		return
 	}
 	if h.isReadOnlyAccount(user) {

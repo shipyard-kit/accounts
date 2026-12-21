@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp"
@@ -127,6 +128,7 @@ type handler struct {
 	agentStatusReader                 agentStatusReader
 	tokenService                      *auth.TokenService
 	oauthProviders                    map[string]auth.OAuthProvider
+	appleNativeVerifier               *oidc.IDTokenVerifier
 	oauthFrontendURL                  string
 	publicURL                         string
 	xworkmateVaultService             xworkmateVaultService
@@ -331,6 +333,14 @@ func WithOAuthProviders(providers map[string]auth.OAuthProvider) Option {
 	}
 }
 
+// WithAppleNativeVerifier configures the OIDC ID token verifier for native
+// Sign in with Apple authentication (audience = iOS bundle ID).
+func WithAppleNativeVerifier(verifier *oidc.IDTokenVerifier) Option {
+	return func(h *handler) {
+		h.appleNativeVerifier = verifier
+	}
+}
+
 // WithServerPublicURL configures the public URL of the account service.
 func WithServerPublicURL(url string) Option {
 	return func(h *handler) {
@@ -487,6 +497,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	for _, opt := range opts {
 		opt(h)
 	}
+	h.initAppleOAuthFromEnv()
 
 	if h.tokenService != nil && h.store != nil {
 		h.tokenService.SetStore(h.store)
@@ -574,6 +585,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	// OAuth2 routes
 	authGroup.GET("/oauth/login/:provider", h.oauthLogin)
 	authGroup.GET("/oauth/callback/:provider", h.oauthCallback)
+	authGroup.POST("/oauth/callback/:provider", h.oauthCallback)
+	authGroup.POST("/oauth/apple/native", h.appleNativeLogin)
 
 	// Token refresh endpoint - generates new access token using refresh token
 	authGroup.POST("/token/refresh", h.refreshToken)

@@ -994,6 +994,9 @@ func (h *handler) stripeCheckout(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !requireVerifiedEmailForBilling(c, user) {
+		return
+	}
 	if h.isReadOnlyAccount(user) {
 		respondError(c, http.StatusForbidden, "read_only_account", "demo account is read-only")
 		return
@@ -1074,6 +1077,9 @@ func (h *handler) stripeCheckout(c *gin.Context) {
 func (h *handler) stripePortal(c *gin.Context) {
 	user, ok := h.requireAuthenticatedUser(c)
 	if !ok {
+		return
+	}
+	if !requireVerifiedEmailForBilling(c, user) {
 		return
 	}
 	if h.isReadOnlyAccount(user) {
