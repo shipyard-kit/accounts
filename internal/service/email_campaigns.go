@@ -257,7 +257,7 @@ The XWorkmate team`,
 - 控制台与节点 / 订阅管理：https://xconnect.svc.plus/panel
 - Windows DNS 清理与修复（解决运营商缓存导致海外域名无法解析）：https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/dns-cache-cleanup-and-fix-windows.md
 - CN 环境海外软件安装与全平台 DNS 向导总览（Win / Mac / Linux / 龙芯 / iOS / Android）：https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/README.md
-- 单台 VPS 443 端口一键自建脚本（Fluxgate-443）：https://github.com/ai-workspace-xstream/Xray-examples/tree/main/Fluxgate-443
+- 单台 VPS 443 端口一键自建脚本（Fluxgate-443）：https://github.com/shipyard-products/Xray-examples/tree/main/Fluxgate-443
 
 需要帮助：
 - Slack 支持社区：{{slack_url}}
@@ -286,7 +286,7 @@ When you rely on ChatGPT, Gemini or Claude for development and research, a relia
 - Console, nodes & subscription: https://xconnect.svc.plus/panel
 - Windows DNS cache cleanup & fix: https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/dns-cache-cleanup-and-fix-windows.md
 - CN overseas app install & all-platform DNS guides (Win / Mac / Linux / LoongArch / iOS / Android): https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/README.md
-- Single-VPS port 443 self-hosting script (Fluxgate-443): https://github.com/ai-workspace-xstream/Xray-examples/tree/main/Fluxgate-443
+- Single-VPS port 443 self-hosting script (Fluxgate-443): https://github.com/shipyard-products/Xray-examples/tree/main/Fluxgate-443
 
 Need help?
 - Slack community: {{slack_url}}

@@ -1,6 +1,6 @@
 # Node-bound Agent credentials
 
-Companion task: https://github.com/ai-workspace-xstream/xconnect-edge-agent/issues/130
+Companion task: https://github.com/shipyard-products/xconnect-edge-agent/issues/130
 
 An optional `nodeId` on an Agent credential binds its token to one logical
 Agent ID and one stable node ID. Status remains indexed by Agent ID, so several

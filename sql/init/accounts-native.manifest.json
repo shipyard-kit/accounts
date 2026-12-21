@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "migration_version": 2026121502,
+  "migration_version": 2026122101,
   "schema_sha256": "26950c1a17b0be95b5f574bededd5228c86408a6fc0915a5c489813b5fa82eba",
   "business_table_count": 80,
   "source_files": [
@@ -183,6 +183,10 @@
     {
       "path": "sql/migrations/2026121502_email_onboarding_builtin_presets.up.sql",
       "sha256": "43f0d20404fb72e9c90825c1ea05116d3df4b10244267609a542b462099868ff"
+    },
+    {
+      "path": "sql/migrations/2026122101_email_onboarding_shipyard_products_urls.up.sql",
+      "sha256": "1b0b56ebfdda7eebbd150b28b962903c96bcfb3928c2aff2975ec18858980862"
     },
     {
       "path": "sql/schema.sql",

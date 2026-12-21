@@ -1,6 +1,6 @@
 # Node Free access and email allowlists
 
-Related task: https://github.com/ai-workspace-xstream/xconnect-edge-agent/issues/141
+Related task: https://github.com/shipyard-products/xconnect-edge-agent/issues/141
 
 ## Access rules
 
