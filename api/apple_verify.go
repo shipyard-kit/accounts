@@ -34,13 +34,35 @@ const appleRootG3 = "63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653
 const appleLeafPurpose = "1.2.840.113635.100.6.11.1"
 const appleWWDRPurpose = "1.2.840.113635.100.6.2.1"
 
-func verifyAppleTransaction(jws string) (appleTransaction, error) {
-	// One environment per deployment. Never retry against another environment.
-	env, ok := os.LookupEnv("APPLE_IAP_ENVIRONMENT")
+func allowedAppleEnvironments() (map[string]bool, error) {
+	raw, ok := os.LookupEnv("APPLE_IAP_ENVIRONMENT")
 	if !ok {
-		env = "Production"
+		return map[string]bool{"Production": true}, nil
 	}
-	return verifyAppleSignedTransaction(jws, env, appleRootG3, time.Now())
+	parts := strings.Split(raw, ",")
+	if len(parts) == 0 {
+		return nil, errors.New("invalid APPLE_IAP_ENVIRONMENT")
+	}
+	allowed := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		env := strings.TrimSpace(part)
+		if env != "Production" && env != "Sandbox" {
+			return nil, errors.New("invalid APPLE_IAP_ENVIRONMENT")
+		}
+		allowed[env] = true
+	}
+	if len(allowed) == 0 {
+		return nil, errors.New("invalid APPLE_IAP_ENVIRONMENT")
+	}
+	return allowed, nil
+}
+
+func verifyAppleTransaction(jws string) (appleTransaction, error) {
+	allowed, err := allowedAppleEnvironments()
+	if err != nil {
+		return appleTransaction{}, err
+	}
+	return verifyAppleSignedTransaction(jws, allowed, appleRootG3, time.Now())
 }
 
 func appleHasPurpose(cert *x509.Certificate, purpose string) bool {
@@ -52,10 +74,10 @@ func appleHasPurpose(cert *x509.Certificate, purpose string) bool {
 	return false
 }
 
-func verifyAppleSignedTransaction(jws, env, pin string, now time.Time) (appleTransaction, error) {
+func verifyAppleSignedTransaction(jws string, allowed map[string]bool, pin string, now time.Time) (appleTransaction, error) {
 	var zero appleTransaction
 	invalid := errors.New("invalid Apple transaction")
-	payload, err := verifyAppleEnvelope(jws, env, pin, now)
+	payload, err := verifyAppleEnvelope(jws, pin, now)
 	if err != nil {
 		return zero, err
 	}
@@ -63,7 +85,7 @@ func verifyAppleSignedTransaction(jws, env, pin string, now time.Time) (appleTra
 		appleTransaction
 		BundleID string `json:"bundleId"`
 	}
-	if err != nil || json.Unmarshal(payload, &claims) != nil || claims.BundleID != "plus.svc.xconnect" || claims.Environment != env {
+	if json.Unmarshal(payload, &claims) != nil || claims.BundleID != "plus.svc.xconnect" || (claims.Environment != "Production" && claims.Environment != "Sandbox") || !allowed[claims.Environment] {
 		return zero, invalid
 	}
 	tx := claims.appleTransaction
@@ -75,10 +97,10 @@ func verifyAppleSignedTransaction(jws, env, pin string, now time.Time) (appleTra
 	return tx, nil
 }
 
-func verifyAppleEnvelope(jws, env, pin string, now time.Time) ([]byte, error) {
+func verifyAppleEnvelope(jws, pin string, now time.Time) ([]byte, error) {
 	var zero []byte
 	invalid := errors.New("invalid Apple transaction")
-	if len(jws) > 65536 || strings.ContainsAny(jws, "\r\n") || (env != "Production" && env != "Sandbox") {
+	if len(jws) > 65536 || strings.ContainsAny(jws, "\r\n") {
 		return zero, invalid
 	}
 	parts := strings.SplitN(jws, ".", 3)

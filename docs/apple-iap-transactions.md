@@ -2,7 +2,16 @@
 
 ## 选档与回落
 
-Apple 交易同步、通知、到期核对、Stripe 已付款订阅更新、发票付款和退款共用双渠道选档逻辑。Apple 交易按账户、环境和原始交易号去重。网站订阅按本地已验证的有效期及推荐延长记录判断，欠费续订只认可已验证付款覆盖的尾期。
+Apple 交易同步、通知、到期核对、Stripe 已付款订阅更新、发票付款和退款共用双渠道选档逻辑。Apple 交易按账户、环境和原始交易号去重（外部 ID 格式为 `apple:<environment>:<originalTransactionId>`，保证 Sandbox 与 Production 记录严格隔离）。网站订阅按本地已验证的有效期及推荐延长记录判断，欠费续订只认可已验证付款覆盖的尾期。
+
+## 环境配置
+
+通过 `APPLE_IAP_ENVIRONMENT` 控制允许的 Apple IAP 环境（fail-closed）：
+
+- 未设置时默认仅允许 `Production`。
+- 支持逗号分隔白名单（例如 `Production,Sandbox`，用于 App Review / TestFlight）。
+- 若值为空或包含除 `Production`、`Sandbox` 以外的项，校验直接拒绝，不回退到默认环境。
+- App Store Server Notification 按实际 `data.environment` 校验 `appAppleId`（`Production` 必须匹配 `6794950499`，`Sandbox` 允许 `0` 或 `6794950499`），且当存在 `signedTransactionInfo` 时要求内外层环境一致。
 
 - 两个渠道均有效时，沿用套餐目录的 tier_rank 和现有套餐族排序。高档优先，同档优先 Stripe。同渠道同档优先较晚到期，再按外部 ID 排序。
 - Apple 到期或撤销后，仍有效的 Stripe 恢复生效。Stripe 退款时重新选择仍有效的 Apple 套餐。仅剩一方有效时，另一方的历史记录不增加额度。
