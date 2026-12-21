@@ -154,6 +154,49 @@ func (h *handler) reconcileSubscriptionAccessAt(ctx context.Context, user *store
 	if store.HasReviewAccessAt(user, now) {
 		return nil
 	}
+	subs, err := h.store.ListSubscriptionsByUser(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		if sub.Provider == "apple" {
+			return h.store.WithAppleTx(ctx, user.ID, func(ctx context.Context) error { return h.reconcileAccessLocked(ctx, user, now) })
+		}
+	}
+	return h.reconcileAccessRows(ctx, user, now, subs)
+}
+
+func (h *handler) reconcileAccessLocked(ctx context.Context, user *store.User, now time.Time) error {
+	user, err := h.store.GetUserByID(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	if store.HasReviewAccessAt(user, now) {
+		return nil
+	}
+	subs, err := h.store.ListSubscriptionsByUser(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	// Persist expiry even when an active website grant short-circuits access checks.
+	for i := range subs {
+		s := &subs[i]
+		if s.Provider == "apple" && s.Status == "active" && !now.Before(subscriptionMetaTime(s.Meta, "expiresAt")) {
+			s.Status = "expired"
+			if err := h.store.UpsertSubscription(ctx, s); err != nil {
+				return err
+			}
+		}
+	}
+	if !subscriptionValidityActive(user, now) {
+		if handled, err := h.projectChannels(ctx, user.ID, subs, now); handled || err != nil {
+			return err
+		}
+	}
+	return h.reconcileAccessRows(ctx, user, now, subs)
+}
+
+func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now time.Time, subscriptions []store.Subscription) error {
 	if err := h.ensureFreeQuotaPeriod(ctx, user, now); err != nil {
 		return err
 	}
@@ -167,12 +210,21 @@ func (h *handler) reconcileSubscriptionAccessAt(ctx context.Context, user *store
 	if paymentGraceExpired {
 		shouldDowngrade = true
 	}
-	subscriptions, err := h.store.ListSubscriptionsByUser(ctx, user.ID)
-	if err != nil {
-		return err
-	}
+	var current *store.Subscription
+	var ended []*store.Subscription
 	for i := range subscriptions {
 		sub := &subscriptions[i]
+		if sub.Provider == "apple" {
+			if appleActive(sub, now) {
+				if current == nil || subscriptionMetaTime(sub.Meta, "expiresAt").After(subscriptionMetaTime(current.Meta, "expiresAt")) {
+					current = sub
+				}
+			} else if sub.Meta["granted"] == true {
+				ended = append(ended, sub)
+				shouldDowngrade = true
+			}
+			continue
+		}
 		if !strings.EqualFold(strings.TrimSpace(sub.Provider), "stripe") || !strings.EqualFold(strings.TrimSpace(sub.Kind), "subscription") {
 			continue
 		}
@@ -232,12 +284,26 @@ func (h *handler) reconcileSubscriptionAccessAt(ctx context.Context, user *store
 	if subscriptionValidityActive(user, now) {
 		return nil
 	}
+	if current != nil {
+		return h.grantApple(ctx, current)
+	}
 	if !shouldDowngrade {
 		return nil
 	}
 
-	h.clearPendingCancelIfNoCancelingSub(ctx, user.ID)
-	return h.pauseTrafficOrFallbackWhitelist(ctx, user.ID)
+	if err := h.clearPendingCancelIfNoCancelingSub(ctx, user.ID); err != nil {
+		return err
+	}
+	if err := h.pauseTrafficOrFallbackWhitelist(ctx, user.ID); err != nil {
+		return err
+	}
+	for _, sub := range ended {
+		sub.Meta["granted"] = false
+		if err := h.store.UpsertSubscription(ctx, sub); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func subscriptionMetaTime(meta map[string]any, key string) time.Time {

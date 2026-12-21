@@ -70,28 +70,33 @@ func hasLiveCancelingStripeSubscription(subs []store.Subscription, now time.Time
 // clearPendingCancelIfNoCancelingSub clears a pending FREE/PAUSED cancellation
 // marker once no live canceling Stripe subscription remains for the user, so
 // the user can re-subscribe or resume normal plan changes.
-func (h *handler) clearPendingCancelIfNoCancelingSub(ctx context.Context, userID string) {
+func (h *handler) clearPendingCancelIfNoCancelingSub(ctx context.Context, userID string) error {
 	if h == nil || h.store == nil || strings.TrimSpace(userID) == "" {
-		return
+		return nil
 	}
 	lifecycle, err := h.store.GetSubscriptionLifecycle(ctx, userID)
-	if err != nil || lifecycle == nil || lifecycle.OperationID != "" {
-		return
+	if err != nil {
+		return err
+	}
+	if lifecycle == nil || lifecycle.OperationID != "" {
+		return nil
 	}
 	pending := strings.ToUpper(strings.TrimSpace(lifecycle.PendingPlanID))
 	if pending != store.BillingPlanFree && pending != store.BillingPlanPaused {
-		return
+		return nil
 	}
 	subs, err := h.store.ListSubscriptionsByUser(ctx, userID)
 	if err != nil {
-		return
+		return err
 	}
 	if hasLiveCancelingStripeSubscription(subs, time.Now().UTC()) {
-		return
+		return nil
 	}
 	if err := h.store.ClearPendingSubscriptionChange(ctx, userID); err != nil {
 		slog.Warn("failed to clear stale pending subscription cancellation", "userID", userID, "err", err)
+		return err
 	}
+	return nil
 }
 
 // reconcilePendingLifecycleOperation self-heals a wedged cancel/resume

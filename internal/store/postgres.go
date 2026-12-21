@@ -395,7 +395,10 @@ func (s *postgresStore) GetUserByID(ctx context.Context, id string) (*User, erro
 
 	query := s.selectUserQuery(caps, "WHERE uuid = $1")
 
-	row := s.db.QueryRowContext(ctx, query, id)
+	if s.appleTx(ctx) != nil {
+		query += " FOR UPDATE"
+	}
+	row := s.projection(ctx).QueryRowContext(ctx, query, id)
 	return scanUser(row)
 }
 
@@ -649,16 +652,19 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 
 	query := builder.String()
 
-	queryRow := s.db.QueryRowContext
+	queryRow := s.projection(ctx).QueryRowContext
 	var tx *sql.Tx
 	if groupsArg >= 0 {
 		// Grant mutations lock this same row. Read their latest state while
 		// holding the lock so a stale user update cannot undo a grant change.
-		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if err != nil {
-			return err
+		tx = s.appleTx(ctx)
+		if tx == nil {
+			tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
 		}
-		defer tx.Rollback()
 		var currentGroups []byte
 		err = tx.QueryRowContext(ctx, "SELECT groups FROM users WHERE uuid = $1 FOR UPDATE", user.ID).Scan(&currentGroups)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -695,7 +701,7 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 		return err
 	}
 
-	if tx != nil {
+	if tx != nil && s.appleTx(ctx) == nil {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -1295,7 +1301,7 @@ RETURNING uuid, created_at, updated_at, cancelled_at`
 		cancelled sql.NullTime
 	)
 
-	err = s.db.QueryRowContext(
+	err = s.projection(ctx).QueryRowContext(
 		ctx,
 		query,
 		normalizedUserID,
@@ -1423,7 +1429,7 @@ func (s *postgresStore) ListSubscriptionsByUser(ctx context.Context, userID stri
 	const query = `SELECT uuid, user_uuid, provider, payment_method, kind, plan_id, external_id, status, payment_qr, meta, created_at, updated_at, cancelled_at
 FROM subscriptions WHERE user_uuid = $1 ORDER BY created_at DESC`
 
-	rows, err := s.db.QueryContext(ctx, query, normalizedUserID)
+	rows, err := s.projection(ctx).QueryContext(ctx, query, normalizedUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -1760,7 +1766,7 @@ func (s *postgresStore) capabilities(ctx context.Context) (schemaCapabilities, e
       AND column_name = 'archived_at'
   ) AS has_archived_at, to_regclass('public.subscription_records') IS NOT NULL AS has_subscription_records`
 
-	row := s.db.QueryRowContext(ctx, query)
+	row := s.projection(ctx).QueryRowContext(ctx, query)
 	var caps schemaCapabilities
 	if err := row.Scan(
 		&caps.hasMFATOTPSecret,

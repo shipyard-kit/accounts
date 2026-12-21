@@ -716,6 +716,8 @@ type SchedulerDecision struct {
 
 // Store provides persistence operations for users.
 type Store interface {
+	WithAppleTx(context.Context, string, func(context.Context) error) error
+	WithAppleLock(context.Context, string, func() error) error
 	ReferralInvoiceVerificationStore
 	CreateUser(ctx context.Context, user *User) error
 	CreateUserWithReferral(ctx context.Context, user *User, referralCode string) error
