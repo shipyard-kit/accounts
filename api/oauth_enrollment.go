@@ -111,6 +111,47 @@ func (h *handler) validateOAuthFrontend(origin string) string {
 	return h.validateFrontendURL(origin)
 }
 
+func oauthParam(c *gin.Context, key string) string {
+	if c.Request.Method == http.MethodPost {
+		return c.PostForm(key)
+	}
+	return c.Query(key)
+}
+
+func setOAuthStateCookie(c *gin.Context, providerName, frontend, state string, maxAge int) {
+	secure := strings.HasPrefix(frontend, "https://")
+	if providerName == "apple" && secure {
+		c.SetSameSite(http.SameSiteNoneMode)
+	} else {
+		c.SetSameSite(http.SameSiteLaxMode)
+	}
+	c.SetCookie(oauthStateCookie, state, maxAge, "/api/auth/oauth", "", secure, true)
+}
+
+func parseAppleUserName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var payload struct {
+		Name struct {
+			FirstName string `json:"firstName"`
+			LastName  string `json:"lastName"`
+		} `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return ""
+	}
+	var parts []string
+	if first := strings.TrimSpace(payload.Name.FirstName); first != "" {
+		parts = append(parts, first)
+	}
+	if last := strings.TrimSpace(payload.Name.LastName); last != "" {
+		parts = append(parts, last)
+	}
+	return strings.Join(parts, " ")
+}
+
 func (h *handler) oauthLogin(c *gin.Context) {
 	providerName := c.Param("provider")
 	provider, ok := h.oauthProviders[providerName]
@@ -136,8 +177,7 @@ func (h *handler) oauthLogin(c *gin.Context) {
 		respondError(c, http.StatusServiceUnavailable, "oauth_state_unavailable", "could not start OAuth")
 		return
 	}
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(oauthStateCookie, state, int(oauthStateTTL.Seconds()), "/api/auth/oauth", "", strings.HasPrefix(frontend, "https://"), true)
+	setOAuthStateCookie(c, providerName, frontend, state, int(oauthStateTTL.Seconds()))
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Redirect(http.StatusTemporaryRedirect, provider.AuthCodeURL(state))
@@ -152,7 +192,7 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
 		return
 	}
-	state := c.Query("state")
+	state := oauthParam(c, "state")
 	cookie, _ := c.Cookie(oauthStateCookie)
 	if !validOAuthToken(state) {
 		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
@@ -177,13 +217,17 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 		return
 	}
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(oauthStateCookie, "", -1, "/api/auth/oauth", "", strings.HasPrefix(intent.Frontend, "https://"), true)
-	if c.Query("code") == "" {
+	setOAuthStateCookie(c, providerName, intent.Frontend, "", -1)
+	if strings.TrimSpace(oauthParam(c, "error")) != "" {
+		redirectOAuthError(c, intent, "oauth_cancelled")
+		return
+	}
+	code := oauthParam(c, "code")
+	if code == "" {
 		respondError(c, http.StatusBadRequest, "code_missing", "oauth code missing")
 		return
 	}
-	token, err := provider.Exchange(ctx, c.Query("code"))
+	token, err := provider.Exchange(ctx, code)
 	if err != nil {
 		respondError(c, http.StatusBadGateway, "oauth_exchange_failed", "failed to exchange oauth code")
 		return
@@ -199,6 +243,9 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	if err != nil || profile == nil || strings.TrimSpace(profile.ID) == "" {
 		respondError(c, http.StatusBadGateway, "fetch_profile_failed", "failed to fetch user profile")
 		return
+	}
+	if providerName == "apple" && strings.TrimSpace(profile.Name) == "" {
+		profile.Name = parseAppleUserName(oauthParam(c, "user"))
 	}
 	email := strings.ToLower(strings.TrimSpace(profile.Email))
 	if email == "" || !profile.Verified {
@@ -281,12 +328,154 @@ func parseOAuthBrowserCode(c *gin.Context, code string) (string, string, bool) {
 	return raw, browserHash, validOAuthToken(raw)
 }
 
+func oauthRedirectStatus(c *gin.Context) int {
+	if c.Request.Method == http.MethodPost {
+		return http.StatusSeeOther
+	}
+	return http.StatusTemporaryRedirect
+}
+
 func redirectOAuth(c *gin.Context, intent oauthIntent, exchange string) {
 	query := url.Values{"exchange_code": {exchange}}
 	if intent.ReturnTo != "" {
 		query.Set("redirect", intent.ReturnTo)
 	}
-	c.Redirect(http.StatusTemporaryRedirect, intent.Frontend+"/login?"+query.Encode())
+	c.Redirect(oauthRedirectStatus(c), intent.Frontend+"/login?"+query.Encode())
+}
+
+func redirectOAuthError(c *gin.Context, intent oauthIntent, errCode string) {
+	query := url.Values{"error": {errCode}}
+	if intent.ReturnTo != "" {
+		query.Set("redirect", intent.ReturnTo)
+	}
+	c.Redirect(oauthRedirectStatus(c), intent.Frontend+"/login?"+query.Encode())
+}
+
+type appleNativeLoginRequest struct {
+	IdentityToken string `json:"identityToken"`
+	Nonce         string `json:"nonce"`
+	FirstName     string `json:"firstName"`
+	LastName      string `json:"lastName"`
+}
+
+func (h *handler) appleNativeLogin(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+
+	if h.loginAttemptsByIP != nil && !h.loginAttemptsByIP.Allow(clientIP(c)) {
+		respondError(c, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
+	if h.appleNativeVerifier == nil {
+		respondError(c, http.StatusServiceUnavailable, "apple_oauth_unavailable", "native Apple sign-in is not configured")
+		return
+	}
+
+	limitReferralRequestBody(c, 16*1024)
+	var req appleNativeLoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if referralBodyTooLarge(err) {
+			respondError(c, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 16 KiB")
+			return
+		}
+		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
+		return
+	}
+	identityToken := strings.TrimSpace(req.IdentityToken)
+	if identityToken == "" {
+		respondError(c, http.StatusBadRequest, "invalid_request", "identityToken is required")
+		return
+	}
+
+	ctx := c.Request.Context()
+	profile, err := auth.VerifyAppleNativeIDToken(ctx, h.appleNativeVerifier, identityToken, strings.TrimSpace(req.Nonce))
+	if err != nil || profile == nil || strings.TrimSpace(profile.ID) == "" {
+		respondError(c, http.StatusUnauthorized, "invalid_apple_token", "invalid Apple identity token")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(profile.Email))
+	if email == "" || !profile.Verified {
+		respondError(c, http.StatusUnauthorized, "email_not_verified", "OAuth email must be verified")
+		return
+	}
+	if !h.oauthEmailAllowed(c, email) {
+		return
+	}
+
+	id, err := h.store.GetOAuthIdentityUserID(ctx, "apple", profile.ID)
+	var user *store.User
+	switch {
+	case err == nil:
+		user, err = h.store.GetUserByID(ctx, id)
+	case errors.Is(err, store.ErrUserNotFound):
+		user, err = h.store.GetUserByEmail(ctx, email)
+		if errors.Is(err, store.ErrUserNotFound) {
+			var parts []string
+			if first := strings.TrimSpace(req.FirstName); first != "" {
+				parts = append(parts, first)
+			}
+			if last := strings.TrimSpace(req.LastName); last != "" {
+				parts = append(parts, last)
+			}
+			enrollment := oauthEnrollment{
+				Intent:     oauthIntent{Provider: "apple"},
+				ExternalID: profile.ID,
+				Email:      email,
+				Name:       strings.Join(parts, " "),
+			}
+			token, err := h.newOAuthRecord(ctx, "enrollment", enrollment, oauthEnrollmentTTL, "")
+			if err != nil {
+				respondError(c, http.StatusServiceUnavailable, "oauth_enrollment_unavailable", "retry Apple sign-in to continue")
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"requiresEmailBinding": true,
+				"enrollmentToken":      token,
+				"email":                email,
+			})
+			return
+		}
+		if err == nil && user.EmailVerified && user.Active && user.ArchivedAt == nil {
+			err = h.store.CreateIdentity(ctx, &store.Identity{UserID: user.ID, Provider: "apple", ExternalID: profile.ID})
+		}
+	}
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "oauth_user_unavailable", "failed to load OAuth account")
+		return
+	}
+	if !user.Active || user.ArchivedAt != nil {
+		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
+		return
+	}
+	if !user.EmailVerified {
+		respondError(c, http.StatusForbidden, "email_not_verified", "verify the local account email before signing in")
+		return
+	}
+	if !strings.EqualFold(user.Email, email) && !h.oauthEmailAllowed(c, user.Email) {
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
+		return
+	}
+
+	h.touchUserActivity(ctx, user)
+	token, expiresAt, err := h.createSession(user.ID)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "session_creation_failed", "failed to create session")
+		return
+	}
+	h.setSessionCookie(c, token, expiresAt)
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":      "login successful",
+		"token":        token,
+		"access_token": token,
+		"expiresAt":    expiresAt.UTC(),
+		"expires_in":   int64(time.Until(expiresAt).Seconds()),
+		"mfaRequired":  false,
+		"mfa_required": false,
+		"user":         sanitizeUser(user, nil),
+	})
 }
 
 func (h *handler) oauthEmailAllowed(c *gin.Context, email string) bool {

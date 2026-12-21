@@ -21,9 +21,20 @@ var appleProducts = []struct {
 	{"plus.svc.xconnect.pro.monthly", store.BillingPlanProMonthlyV2},
 }
 
+func requireVerifiedEmailForBilling(c *gin.Context, user *store.User) bool {
+	if user == nil || !user.EmailVerified {
+		respondError(c, http.StatusForbidden, "email_not_verified", "verify your email before purchasing or managing subscriptions")
+		return false
+	}
+	return true
+}
+
 func (h *handler) appleCatalog(c *gin.Context) {
 	u, ok := h.requireAuthenticatedUser(c)
 	if !ok {
+		return
+	}
+	if !requireVerifiedEmailForBilling(c, u) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -35,6 +46,9 @@ var errAppleClaim = errors.New("invalid Apple account or product")
 func (h *handler) appleSync(c *gin.Context) {
 	u, ok := h.requireAuthenticatedUser(c)
 	if !ok {
+		return
+	}
+	if !requireVerifiedEmailForBilling(c, u) {
 		return
 	}
 	if h.isReadOnlyAccount(u) {

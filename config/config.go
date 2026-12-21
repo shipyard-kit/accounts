@@ -98,10 +98,11 @@ type Auth struct {
 
 // OAuth defines OAuth2 configuration for multiple providers.
 type OAuth struct {
-	RedirectURL string        `yaml:"redirectUrl"`
-	FrontendURL string        `yaml:"frontendUrl"`
-	GitHub      OAuthProvider `yaml:"github"`
-	Google      OAuthProvider `yaml:"google"`
+	RedirectURL string             `yaml:"redirectUrl"`
+	FrontendURL string             `yaml:"frontendUrl"`
+	GitHub      OAuthProvider      `yaml:"github"`
+	Google      OAuthProvider      `yaml:"google"`
+	Apple       AppleOAuthProvider `yaml:"apple"`
 }
 
 // OAuthProvider defines configuration for a single OAuth2 provider.
@@ -109,6 +110,17 @@ type OAuthProvider struct {
 	ClientID     string `yaml:"clientId"`
 	ClientSecret string `yaml:"clientSecret"`
 	RedirectURL  string `yaml:"redirectUrl"`
+}
+
+// AppleOAuthProvider defines configuration for Sign in with Apple (Web and Native iOS).
+type AppleOAuthProvider struct {
+	ClientID       string `yaml:"clientId"`
+	TeamID         string `yaml:"teamId"`
+	KeyID          string `yaml:"keyId"`
+	PrivateKey     string `yaml:"privateKey"`
+	PrivateKeyFile string `yaml:"privateKeyFile"`
+	RedirectURL    string `yaml:"redirectUrl"`
+	IOSBundleID    string `yaml:"iosBundleId"`
 }
 
 // Token defines token authentication configuration.
