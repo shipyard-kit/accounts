@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -669,5 +673,53 @@ func TestBillingEndpointsRequireVerifiedEmail(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "email_not_verified") {
 			t.Fatalf("webhook %s must not be blocked by email_not_verified: %d %s", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestInitAppleOAuthFromEnv(t *testing.T) {
+	t.Setenv("APPLE_OAUTH_CLIENT_ID", "")
+	t.Setenv("APPLE_OAUTH_TEAM_ID", "")
+	t.Setenv("APPLE_OAUTH_KEY_ID", "")
+	t.Setenv("APPLE_OAUTH_PRIVATE_KEY", "")
+	t.Setenv("APPLE_OAUTH_PRIVATE_KEY_FILE", "")
+	t.Setenv("OAUTH_APPLE_REDIRECT_URL", "")
+	t.Setenv("APPLE_OAUTH_IOS_BUNDLE_ID", "")
+
+	// Unset env: native verifier defaults cleanly; web provider skipped without panic/error.
+	h := &handler{store: store.NewMemoryStore(), oauthProviders: map[string]auth.OAuthProvider{}}
+	h.initAppleOAuthFromEnv()
+	if h.appleNativeVerifier == nil {
+		t.Fatal("expected default native Apple verifier to be wired")
+	}
+	if _, ok := h.oauthProviders["apple"]; ok {
+		t.Fatal("did not expect apple web provider when env vars are unset")
+	}
+
+	// Incomplete env: web provider skipped cleanly.
+	t.Setenv("APPLE_OAUTH_CLIENT_ID", "plus.svc.console.web")
+	h2 := &handler{store: store.NewMemoryStore(), oauthProviders: map[string]auth.OAuthProvider{}}
+	h2.initAppleOAuthFromEnv()
+	if _, ok := h2.oauthProviders["apple"]; ok {
+		t.Fatal("did not expect apple web provider when env vars are incomplete")
+	}
+
+	// Complete env with runtime-generated P-256 key: registers web provider.
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+	t.Setenv("APPLE_OAUTH_TEAM_ID", "TEAM123456")
+	t.Setenv("APPLE_OAUTH_KEY_ID", "KEY9876543")
+	t.Setenv("APPLE_OAUTH_PRIVATE_KEY", pemStr)
+	t.Setenv("OAUTH_APPLE_REDIRECT_URL", "https://accounts.example.invalid/api/auth/oauth/callback/apple")
+	h3 := &handler{store: store.NewMemoryStore(), oauthProviders: map[string]auth.OAuthProvider{}}
+	h3.initAppleOAuthFromEnv()
+	if h3.oauthProviders["apple"] == nil {
+		t.Fatal("expected apple web provider to be registered when all env vars are set")
 	}
 }

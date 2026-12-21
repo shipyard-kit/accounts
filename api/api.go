@@ -497,6 +497,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	for _, opt := range opts {
 		opt(h)
 	}
+	h.initAppleOAuthFromEnv()
 
 	if h.tokenService != nil && h.store != nil {
 		h.tokenService.SetStore(h.store)

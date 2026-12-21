@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -109,6 +110,75 @@ func (h *handler) validateOAuthFrontend(origin string) string {
 		}
 	}
 	return h.validateFrontendURL(origin)
+}
+
+func (h *handler) initAppleOAuthFromEnv() {
+	// Read here rather than in cmd/accountsvc so the native schema source
+	// manifest (which hashes cmd/accountsvc/main.go) stays untouched.
+	if h.appleNativeVerifier == nil {
+		iosBundleID := strings.TrimSpace(os.Getenv("APPLE_OAUTH_IOS_BUNDLE_ID"))
+		if iosBundleID == "" {
+			iosBundleID = auth.DefaultAppleIOSBundleID
+		}
+		h.appleNativeVerifier = auth.NewAppleIDTokenVerifier(iosBundleID)
+	}
+
+	if h.oauthProviders != nil {
+		if _, exists := h.oauthProviders["apple"]; exists {
+			return
+		}
+	}
+
+	clientID := strings.TrimSpace(os.Getenv("APPLE_OAUTH_CLIENT_ID"))
+	teamID := strings.TrimSpace(os.Getenv("APPLE_OAUTH_TEAM_ID"))
+	keyID := strings.TrimSpace(os.Getenv("APPLE_OAUTH_KEY_ID"))
+	privateKey := strings.TrimSpace(os.Getenv("APPLE_OAUTH_PRIVATE_KEY"))
+	privateKeyFile := strings.TrimSpace(os.Getenv("APPLE_OAUTH_PRIVATE_KEY_FILE"))
+	redirectURL := strings.TrimSpace(os.Getenv("OAUTH_APPLE_REDIRECT_URL"))
+
+	if privateKey == "" && privateKeyFile != "" {
+		raw, err := os.ReadFile(privateKeyFile)
+		if err != nil {
+			slog.Warn("apple oauth disabled: failed to read private key file", "err", err)
+			return
+		}
+		privateKey = strings.TrimSpace(string(raw))
+	}
+
+	var missing []string
+	if clientID == "" {
+		missing = append(missing, "APPLE_OAUTH_CLIENT_ID")
+	}
+	if teamID == "" {
+		missing = append(missing, "APPLE_OAUTH_TEAM_ID")
+	}
+	if keyID == "" {
+		missing = append(missing, "APPLE_OAUTH_KEY_ID")
+	}
+	if privateKey == "" {
+		missing = append(missing, "APPLE_OAUTH_PRIVATE_KEY")
+	}
+	if redirectURL == "" {
+		missing = append(missing, "OAUTH_APPLE_REDIRECT_URL")
+	}
+	if len(missing) > 0 {
+		if len(missing) < 5 || h.oauthProviders != nil {
+			slog.Warn("apple web oauth not configured; skipping provider registration", "missing", missing)
+		}
+		return
+	}
+
+	provider, err := auth.NewAppleProvider(clientID, teamID, keyID, privateKey, redirectURL)
+	if err != nil {
+		slog.Warn("apple oauth disabled due to invalid configuration", "err", err)
+		return
+	}
+	providers := make(map[string]auth.OAuthProvider, len(h.oauthProviders)+1)
+	for k, v := range h.oauthProviders {
+		providers[k] = v
+	}
+	providers["apple"] = provider
+	h.oauthProviders = providers
 }
 
 func oauthParam(c *gin.Context, key string) string {

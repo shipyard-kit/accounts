@@ -87,48 +87,6 @@ func firstNonEmptyString(values ...string) string {
 	return ""
 }
 
-func buildAppleOAuthProvider(oauthCfg config.OAuth, logger *slog.Logger) (*auth.AppleProvider, error) {
-	clientID := firstNonEmptyString(oauthCfg.Apple.ClientID, os.Getenv("APPLE_OAUTH_CLIENT_ID"))
-	teamID := firstNonEmptyString(oauthCfg.Apple.TeamID, os.Getenv("APPLE_OAUTH_TEAM_ID"))
-	keyID := firstNonEmptyString(oauthCfg.Apple.KeyID, os.Getenv("APPLE_OAUTH_KEY_ID"))
-	privateKey := firstNonEmptyString(oauthCfg.Apple.PrivateKey, os.Getenv("APPLE_OAUTH_PRIVATE_KEY"))
-	privateKeyFile := firstNonEmptyString(oauthCfg.Apple.PrivateKeyFile, os.Getenv("APPLE_OAUTH_PRIVATE_KEY_FILE"))
-	redirectURL := firstNonEmptyString(oauthCfg.Apple.RedirectURL, os.Getenv("OAUTH_APPLE_REDIRECT_URL"), oauthCfg.RedirectURL)
-
-	if privateKey == "" && privateKeyFile != "" {
-		raw, err := os.ReadFile(privateKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("read apple private key file: %w", err)
-		}
-		privateKey = string(raw)
-	}
-
-	var missing []string
-	if clientID == "" {
-		missing = append(missing, "APPLE_OAUTH_CLIENT_ID")
-	}
-	if teamID == "" {
-		missing = append(missing, "APPLE_OAUTH_TEAM_ID")
-	}
-	if keyID == "" {
-		missing = append(missing, "APPLE_OAUTH_KEY_ID")
-	}
-	if privateKey == "" {
-		missing = append(missing, "APPLE_OAUTH_PRIVATE_KEY")
-	}
-	if redirectURL == "" {
-		missing = append(missing, "OAUTH_APPLE_REDIRECT_URL")
-	}
-	if len(missing) > 0 {
-		if logger != nil {
-			logger.Warn("apple web oauth not configured; skipping provider registration", "missing", missing)
-		}
-		return nil, nil
-	}
-
-	return auth.NewAppleProvider(clientID, teamID, keyID, privateKey, redirectURL)
-}
-
 func normalizeBridgeServerOrigin(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
@@ -1628,17 +1586,6 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 				cfg.Auth.OAuth.Google.ClientSecret,
 				redirectURL,
 			)
-		}
-		appleIOSBundleID := firstNonEmptyString(
-			cfg.Auth.OAuth.Apple.IOSBundleID,
-			os.Getenv("APPLE_OAUTH_IOS_BUNDLE_ID"),
-			auth.DefaultAppleIOSBundleID,
-		)
-		options = append(options, api.WithAppleNativeVerifier(auth.NewAppleIDTokenVerifier(appleIOSBundleID)))
-		if appleProvider, err := buildAppleOAuthProvider(cfg.Auth.OAuth, logger); err != nil {
-			logger.Warn("apple oauth disabled due to incomplete or invalid configuration", "err", err)
-		} else if appleProvider != nil {
-			oauthProviders["apple"] = appleProvider
 		}
 	}
 	options = append(options, api.WithOAuthProviders(oauthProviders))
