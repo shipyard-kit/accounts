@@ -114,36 +114,34 @@ func (s *postgresStore) ActivateSubscriptionDualQuota(ctx context.Context, id st
 }
 
 func (s *postgresStore) changeSubscriptionQuota(ctx context.Context, id string, previous, target, prevHS, targetHS int64, start, end time.Time, activation, dual bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var included, highSpeed int64
-	var rule string
-	if dual {
-		if err = tx.QueryRowContext(ctx, `SELECT included_quota_bytes,high_speed_quota_bytes,pricing_rule_version FROM public.account_billing_profiles WHERE account_uuid=$1 FOR UPDATE`, id).Scan(&included, &highSpeed, &rule); err != nil {
-			return err
+	return s.withProjectionTx(ctx, func(tx *sql.Tx) error {
+		var err error
+
+		var included, highSpeed int64
+		var rule string
+		if dual {
+			if err = tx.QueryRowContext(ctx, `SELECT included_quota_bytes,high_speed_quota_bytes,pricing_rule_version FROM public.account_billing_profiles WHERE account_uuid=$1 FOR UPDATE`, id).Scan(&included, &highSpeed, &rule); err != nil {
+				return err
+			}
+		} else {
+			if err = tx.QueryRowContext(ctx, `SELECT included_quota_bytes,pricing_rule_version FROM public.account_billing_profiles WHERE account_uuid=$1 FOR UPDATE`, id).Scan(&included, &rule); err != nil {
+				return err
+			}
 		}
-	} else {
-		if err = tx.QueryRowContext(ctx, `SELECT included_quota_bytes,pricing_rule_version FROM public.account_billing_profiles WHERE account_uuid=$1 FOR UPDATE`, id).Scan(&included, &rule); err != nil {
-			return err
+		if included == target && (!dual || highSpeed == targetHS) {
+			return nil
 		}
-	}
-	if included == target && (!dual || highSpeed == targetHS) {
-		return tx.Commit()
-	}
-	if activation && !isBaselinePlanRule(rule) {
-		return ErrSubscriptionQuotaConflict
-	}
-	increased := target > previous || (dual && targetHS > prevHS)
-	if (!activation && (!increased || target < previous || (dual && targetHS < prevHS))) || !end.After(start) || included != previous || (dual && highSpeed != prevHS) {
-		return ErrSubscriptionQuotaConflict
-	}
-	month := time.Date(time.Now().UTC().Year(), time.Now().UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
-	var result sql.Result
-	if dual {
-		result, err = tx.ExecContext(ctx, `UPDATE public.account_quota_states SET
+		if activation && !isBaselinePlanRule(rule) {
+			return ErrSubscriptionQuotaConflict
+		}
+		increased := target > previous || (dual && targetHS > prevHS)
+		if (!activation && (!increased || target < previous || (dual && targetHS < prevHS))) || !end.After(start) || included != previous || (dual && highSpeed != prevHS) {
+			return ErrSubscriptionQuotaConflict
+		}
+		month := time.Date(time.Now().UTC().Year(), time.Now().UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+		var result sql.Result
+		if dual {
+			result, err = tx.ExecContext(ctx, `UPDATE public.account_quota_states SET
 		 remaining_included_quota=CASE WHEN $9 OR (period_end>period_start AND period_end<=$3) OR ($6 AND period_end IS NULL) THEN $10 ELSE remaining_included_quota+$2 END,
 		 remaining_high_speed_quota=CASE WHEN $12 = 0 THEN 0 WHEN $9 OR (period_end>period_start AND period_end<=$3) OR ($6 AND period_end IS NULL) THEN $12 ELSE GREATEST(0, remaining_high_speed_quota+$11) END,
 		 arrears=CASE WHEN $9 OR (period_end>period_start AND period_end<=$3) OR ($6 AND period_end IS NULL) THEN false ELSE arrears END,
@@ -153,8 +151,8 @@ func (s *postgresStore) changeSubscriptionQuota(ctx context.Context, id string, 
 		 proxy_access_state='active',
 		 period_start=CASE WHEN NOT $9 AND period_start >= $3 AND period_start < $4 AND period_end=$4 THEN period_start ELSE $3 END,period_end=$4,effective_at=now(),updated_at=now()
 		 WHERE account_uuid=$1 AND ($9 OR (period_end>period_start AND period_end<=$3) OR ((period_start=$3 AND period_end=$4) OR ($3=$7 AND $4=$8 AND period_start>$3 AND period_start<$4 AND period_end=$4)) OR ($6 AND ((period_start=$7 AND period_end=$8) OR period_end IS NULL))) AND remaining_included_quota<=$5 AND ($13 <= 0 OR remaining_high_speed_quota<=$13)`, id, target-previous, start.UTC(), end.UTC(), previous, isBaselinePlanRule(rule), month, month.AddDate(0, 1, 0), activation, target, targetHS-prevHS, targetHS, prevHS)
-	} else {
-		result, err = tx.ExecContext(ctx, `UPDATE public.account_quota_states SET
+		} else {
+			result, err = tx.ExecContext(ctx, `UPDATE public.account_quota_states SET
 		 remaining_included_quota=CASE WHEN $9 OR (period_end>period_start AND period_end<=$3) OR ($6 AND period_end IS NULL) THEN $10 ELSE remaining_included_quota+$2 END,
 		 arrears=CASE WHEN $9 OR (period_end>period_start AND period_end<=$3) OR ($6 AND period_end IS NULL) THEN false ELSE arrears END,
 		 arrears_since=CASE WHEN $9 OR (period_end>period_start AND period_end<=$3) OR ($6 AND period_end IS NULL) THEN NULL ELSE arrears_since END,
@@ -163,25 +161,26 @@ func (s *postgresStore) changeSubscriptionQuota(ctx context.Context, id string, 
 		 proxy_access_state='active',
 		 period_start=CASE WHEN NOT $9 AND period_start >= $3 AND period_start < $4 AND period_end=$4 THEN period_start ELSE $3 END,period_end=$4,effective_at=now(),updated_at=now()
 		 WHERE account_uuid=$1 AND ($9 OR (period_end>period_start AND period_end<=$3) OR ((period_start=$3 AND period_end=$4) OR ($3=$7 AND $4=$8 AND period_start>$3 AND period_start<$4 AND period_end=$4)) OR ($6 AND ((period_start=$7 AND period_end=$8) OR period_end IS NULL))) AND remaining_included_quota<=$5`, id, target-previous, start.UTC(), end.UTC(), previous, isBaselinePlanRule(rule), month, month.AddDate(0, 1, 0), activation, target)
-	}
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return ErrSubscriptionQuotaConflict
-	}
-	if dual {
-		if _, err = tx.ExecContext(ctx, `UPDATE public.account_billing_profiles SET included_quota_bytes=$2,high_speed_quota_bytes=$3,updated_at=now() WHERE account_uuid=$1`, id, target, targetHS); err != nil {
+		}
+		if err != nil {
 			return err
 		}
-	} else {
-		if _, err = tx.ExecContext(ctx, `UPDATE public.account_billing_profiles SET included_quota_bytes=$2,updated_at=now() WHERE account_uuid=$1`, id, target); err != nil {
+		n, err := result.RowsAffected()
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		if n != 1 {
+			return ErrSubscriptionQuotaConflict
+		}
+		if dual {
+			if _, err = tx.ExecContext(ctx, `UPDATE public.account_billing_profiles SET included_quota_bytes=$2,high_speed_quota_bytes=$3,updated_at=now() WHERE account_uuid=$1`, id, target, targetHS); err != nil {
+				return err
+			}
+		} else {
+			if _, err = tx.ExecContext(ctx, `UPDATE public.account_billing_profiles SET included_quota_bytes=$2,updated_at=now() WHERE account_uuid=$1`, id, target); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

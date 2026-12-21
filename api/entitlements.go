@@ -88,6 +88,8 @@ func (h *handler) applyPlanEntitlements(ctx context.Context, userID string, plan
 	// not own per-byte pricing yet (billing-service defaults apply otherwise).
 	if existing, err := h.store.GetAccountBillingProfile(ctx, userID); err == nil && existing != nil {
 		profile.BasePricePerByte = existing.BasePricePerByte
+	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		return err
 	}
 	if err := h.store.UpsertAccountBillingProfile(ctx, profile); err != nil {
 		return err
@@ -225,6 +227,8 @@ func (h *handler) resetQuotaForPlan(ctx context.Context, userID string, plan *st
 	state := &store.AccountQuotaState{AccountUUID: userID}
 	if existing, err := h.store.GetAccountQuotaState(ctx, userID); err == nil && existing != nil {
 		state = existing
+	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		return err
 	}
 	state.RemainingIncludedQuota = plan.IncludedQuotaBytes
 	state.RemainingHighSpeedQuota = plan.HighSpeedQuotaBytes
@@ -526,6 +530,13 @@ func (h *handler) downgradeToFreePlan(ctx context.Context, userID string) error 
 // revokeRefundedSubscription drops paid access only when the explicitly
 // refunded subscription is the user's last active Stripe subscription.
 func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refundedID string) error {
+	// A refund can expose a previously masked Apple grant. Serialize the
+	// decision and the refund write together, even for the first Apple receipt.
+	return h.store.WithAppleTx(ctx, userID, func(ctx context.Context) error {
+		return h.revokeRefundedSubscriptionLocked(ctx, userID, refundedID)
+	})
+}
+func (h *handler) revokeRefundedSubscriptionLocked(ctx context.Context, userID, refundedID string) error {
 	subscriptions, err := h.store.ListSubscriptionsByUser(ctx, userID)
 	if err != nil {
 		return err
@@ -546,10 +557,15 @@ func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refund
 	if !found {
 		return nil
 	}
-	h.clearPendingCancelIfNoCancelingSub(ctx, userID)
+	if err := h.clearPendingCancelIfNoCancelingSub(ctx, userID); err != nil {
+		return err
+	}
 	if user, err := h.store.GetUserByID(ctx, userID); err == nil && activeListedSubscriptionGrant(user, time.Now().UTC()) {
 		return nil
 	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		return err
+	}
+	if handled, err := h.projectChannels(ctx, userID, subscriptions, time.Now().UTC()); handled || err != nil {
 		return err
 	}
 	quota, quotaErr := h.store.GetAccountQuotaState(ctx, userID)
@@ -576,6 +592,11 @@ func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refund
 			}
 		}
 	}
+	for i := range subscriptions {
+		if appleActive(&subscriptions[i], time.Now()) {
+			return h.grantApple(ctx, &subscriptions[i])
+		}
+	}
 	return h.downgradeToFreePlan(ctx, userID)
 }
 
@@ -596,11 +617,11 @@ func activeListedSubscriptionGrant(user *store.User, now time.Time) bool {
 
 // supersedeActiveTrials marks the user's active trial subscriptions as
 // superseded once a paid subscription takes over.
-func (h *handler) supersedeActiveTrials(ctx context.Context, userID string) {
+func (h *handler) supersedeActiveTrials(ctx context.Context, userID string) error {
 	subscriptions, err := h.store.ListSubscriptionsByUser(ctx, userID)
 	if err != nil {
 		slog.Warn("failed to list subscriptions while superseding trial", "err", err, "userID", userID)
-		return
+		return err
 	}
 	for i := range subscriptions {
 		sub := subscriptions[i]
@@ -613,8 +634,10 @@ func (h *handler) supersedeActiveTrials(ctx context.Context, userID string) {
 		sub.Status = "superseded"
 		if err := h.store.UpsertSubscription(ctx, &sub); err != nil {
 			slog.Warn("failed to supersede trial subscription", "err", err, "userID", userID, "externalID", sub.ExternalID)
+			return err
 		}
 	}
+	return nil
 }
 
 // publishBillingEvent enqueues a lifecycle notification on the PGMQ

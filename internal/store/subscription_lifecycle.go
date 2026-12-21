@@ -48,10 +48,10 @@ func scanLifecycle(row interface{ Scan(...any) error }) (*SubscriptionLifecycle,
 }
 
 func (s *postgresStore) GetSubscriptionLifecycle(ctx context.Context, userID string) (*SubscriptionLifecycle, error) {
-	v, err := scanLifecycle(s.db.QueryRowContext(ctx, `SELECT `+lifecycleColumns+` FROM public.subscription_lifecycle_states WHERE account_uuid=$1`, userID))
+	v, err := scanLifecycle(s.projection(ctx).QueryRowContext(ctx, `SELECT `+lifecycleColumns+` FROM public.subscription_lifecycle_states WHERE account_uuid=$1`, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
-		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.users WHERE uuid=$1)`, userID).Scan(&exists)
+		err = s.projection(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.users WHERE uuid=$1)`, userID).Scan(&exists)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +62,7 @@ func (s *postgresStore) GetSubscriptionLifecycle(ctx context.Context, userID str
 		err = nil
 	}
 	if err == nil {
-		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.finance_operations WHERE operation_type='refund_review' AND target_type='account' AND target_id=$1 AND status NOT IN ('succeeded','failed'))`, userID).Scan(&v.RefundReviewPending)
+		err = s.projection(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.finance_operations WHERE operation_type='refund_review' AND target_type='account' AND target_id=$1 AND status NOT IN ('succeeded','failed'))`, userID).Scan(&v.RefundReviewPending)
 	}
 	return v, err
 }
@@ -348,26 +348,25 @@ func (s *memoryStore) ClearPendingSubscriptionChange(_ context.Context, userID s
 }
 
 func (s *postgresStore) ClearPendingSubscriptionChange(ctx context.Context, userID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "subscription-purchase:"+userID); err != nil {
-		return err
-	}
-	v, err := scanLifecycle(tx.QueryRowContext(ctx, `SELECT `+lifecycleColumns+` FROM public.subscription_lifecycle_states WHERE account_uuid=$1 FOR UPDATE`, userID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return tx.Commit()
-	}
-	if err != nil {
-		return err
-	}
-	if v.OperationID != "" || (v.PendingPlanID == "" && v.EffectiveAt == nil) {
-		return tx.Commit()
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE public.subscription_lifecycle_states SET pending_plan_id='',effective_at=NULL,version=version+1,updated_at=now() WHERE account_uuid=$1`, userID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withProjectionTx(ctx, func(tx *sql.Tx) error {
+		var err error
+
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "subscription-purchase:"+userID); err != nil {
+			return err
+		}
+		v, err := scanLifecycle(tx.QueryRowContext(ctx, `SELECT `+lifecycleColumns+` FROM public.subscription_lifecycle_states WHERE account_uuid=$1 FOR UPDATE`, userID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if v.OperationID != "" || (v.PendingPlanID == "" && v.EffectiveAt == nil) {
+			return nil
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE public.subscription_lifecycle_states SET pending_plan_id='',effective_at=NULL,version=version+1,updated_at=now() WHERE account_uuid=$1`, userID); err != nil {
+			return err
+		}
+		return nil
+	})
 }

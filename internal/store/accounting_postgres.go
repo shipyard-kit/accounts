@@ -596,7 +596,7 @@ func (s *postgresStore) UpsertAccountQuotaState(ctx context.Context, state *Acco
 	if suspendState == "" {
 		suspendState = "active"
 	}
-	return s.db.QueryRowContext(
+	return s.projection(ctx).QueryRowContext(
 		ctx,
 		query,
 		strings.TrimSpace(state.AccountUUID),
@@ -617,17 +617,20 @@ func (s *postgresStore) UpsertAccountQuotaState(ctx context.Context, state *Acco
 }
 
 func (s *postgresStore) GetAccountQuotaState(ctx context.Context, accountUUID string) (*AccountQuotaState, error) {
-	if _, err := s.db.ExecContext(ctx, "SELECT public.expire_account_monthly_usage_reset($1, $2)", accountUUID, DualBucketProGateEnabled()); err != nil {
+	if _, err := s.projection(ctx).ExecContext(ctx, "SELECT public.expire_account_monthly_usage_reset($1, $2)", accountUUID, DualBucketProGateEnabled()); err != nil {
 		return nil, err
 	}
 
-	const query = `
+	query := `
 		SELECT account_uuid, remaining_included_quota, remaining_high_speed_quota, current_balance, arrears, arrears_since, throttle_state, suspend_state, proxy_access_state, last_rated_bucket_at, period_start, period_end, effective_at, updated_at, operator_paused, quota_exhausted_pause
 		FROM account_quota_states
 		WHERE account_uuid = $1`
+	if s.appleTx(ctx) != nil {
+		query += " FOR UPDATE"
+	}
 	var state AccountQuotaState
 	var arrearsSince, periodStart, periodEnd sql.NullTime
-	err := s.db.QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
+	err := s.projection(ctx).QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
 		&state.AccountUUID,
 		&state.RemainingIncludedQuota,
 		&state.RemainingHighSpeedQuota,
@@ -740,7 +743,7 @@ func (s *postgresStore) UpsertAccountBillingProfile(ctx context.Context, profile
 			updated_at = now()
 		RETURNING created_at, updated_at`
 
-	return s.db.QueryRowContext(
+	return s.projection(ctx).QueryRowContext(
 		ctx,
 		query,
 		strings.TrimSpace(profile.AccountUUID),
@@ -757,12 +760,15 @@ func (s *postgresStore) UpsertAccountBillingProfile(ctx context.Context, profile
 }
 
 func (s *postgresStore) GetAccountBillingProfile(ctx context.Context, accountUUID string) (*AccountBillingProfile, error) {
-	const query = `
+	query := `
 		SELECT account_uuid, package_name, included_quota_bytes, high_speed_quota_bytes, base_price_per_byte, region_multiplier, line_multiplier, peak_multiplier, offpeak_multiplier, pricing_rule_version, created_at, updated_at
 		FROM account_billing_profiles
 		WHERE account_uuid = $1`
+	if s.appleTx(ctx) != nil {
+		query += " FOR UPDATE"
+	}
 	var profile AccountBillingProfile
-	err := s.db.QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
+	err := s.projection(ctx).QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
 		&profile.AccountUUID,
 		&profile.PackageName,
 		&profile.IncludedQuotaBytes,

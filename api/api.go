@@ -875,7 +875,10 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		agentServerGroup.POST("/status", h.reportAgentStatus)
 	}
 
+	r.POST("/api/billing/apple/notifications", h.appleNotification)
 	accountGroup := r.Group("/api/account")
+	accountGroup.GET("/apple/catalog", h.appleCatalog)
+	accountGroup.POST("/apple/sync", h.appleSync)
 	accountGroup.GET("/usage/summary", h.accountUsageSummary)
 	accountGroup.GET("/usage/buckets", h.accountUsageBuckets)
 	accountGroup.GET("/billing/summary", h.accountBillingSummary)
@@ -3270,6 +3273,14 @@ func (h *handler) upsertSubscription(c *gin.Context) {
 	}
 
 	provider := strings.TrimSpace(req.Provider)
+	if strings.EqualFold(provider, "stripe") || strings.HasPrefix(externalID, "sub_") {
+		respondError(c, 403, "stripe_managed", "use Stripe checkout")
+		return
+	}
+	if strings.EqualFold(provider, "apple") || strings.HasPrefix(externalID, "apple:") {
+		respondError(c, 403, "apple_managed", "use Apple transaction sync")
+		return
+	}
 	if provider == "" {
 		provider = "paypal"
 	}
@@ -3348,6 +3359,10 @@ func (h *handler) cancelSubscription(c *gin.Context) {
 	}
 	if sub == nil {
 		respondError(c, http.StatusNotFound, "subscription_not_found", "subscription not found")
+		return
+	}
+	if sub.Provider == "apple" {
+		respondError(c, 403, "apple_managed", "manage this subscription through Apple")
 		return
 	}
 	now := time.Now().UTC()
