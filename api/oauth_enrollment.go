@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +44,8 @@ type oauthIntent struct {
 	Frontend     string
 	ReturnTo     string
 	Referral     string
-	LoopbackPort int `json:",omitempty"`
+	LoopbackPort int    `json:",omitempty"`
+	LinkUserID   string `json:",omitempty"`
 }
 
 type oauthEnrollment struct {
@@ -290,6 +292,25 @@ func (h *handler) oauthLogin(c *gin.Context) {
 		referral = ""
 	}
 	intent := oauthIntent{BrowserHash: oauthBrowserHash(c), Provider: providerName, Frontend: frontend, ReturnTo: oauthReturnPath(c.Query("return_to")), Referral: referral}
+	if c.Query("mode") == "link" {
+		user, ok := h.requireAuthenticatedUser(c)
+		if !ok {
+			return
+		}
+		if !user.EmailVerified {
+			respondError(c, http.StatusForbidden, "email_not_verified", "verify your account email before linking a provider")
+			return
+		}
+		if h.isReadOnlyAccount(user) {
+			respondError(c, http.StatusForbidden, "read_only_account", "read-only accounts cannot link providers")
+			return
+		}
+		if intent.ReturnTo == "" {
+			intent.ReturnTo = "/panel"
+		}
+		intent.LinkUserID = user.ID
+		intent.Referral = ""
+	}
 	h.startOAuth(c, intent)
 }
 
@@ -361,6 +382,10 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	}
 	setOAuthStateCookie(c, intent, "", -1)
 	if strings.TrimSpace(oauthParam(c, "error")) != "" {
+		if intent.LinkUserID != "" {
+			redirectOAuthLinkResult(c, intent, url.Values{"oauth_link_error": {"oauth_cancelled"}})
+			return
+		}
 		redirectOAuthError(c, intent, "oauth_cancelled")
 		return
 	}
@@ -371,6 +396,10 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	}
 	token, err := provider.Exchange(ctx, code)
 	if err != nil {
+		if intent.LinkUserID != "" {
+			redirectOAuthLinkResult(c, intent, url.Values{"oauth_link_error": {"oauth_exchange_failed"}})
+			return
+		}
 		respondError(c, http.StatusBadGateway, "oauth_exchange_failed", "failed to exchange oauth code")
 		return
 	}
@@ -383,11 +412,19 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		profile, err = provider.FetchProfile(ctx, token)
 	}
 	if err != nil || profile == nil || strings.TrimSpace(profile.ID) == "" {
+		if intent.LinkUserID != "" {
+			redirectOAuthLinkResult(c, intent, url.Values{"oauth_link_error": {"fetch_profile_failed"}})
+			return
+		}
 		respondError(c, http.StatusBadGateway, "fetch_profile_failed", "failed to fetch user profile")
 		return
 	}
 	if providerName == "apple" && strings.TrimSpace(profile.Name) == "" {
 		profile.Name = parseAppleUserName(oauthParam(c, "user"))
+	}
+	if intent.LinkUserID != "" {
+		h.completeOAuthLink(c, intent, providerName, profile)
+		return
 	}
 	email := strings.ToLower(strings.TrimSpace(profile.Email))
 	if email == "" || !profile.Verified {
@@ -449,6 +486,117 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		return
 	}
 	redirectOAuth(c, intent, oauthBrowserCode(exchange, intent.BrowserHash))
+}
+
+func redirectOAuthLinkResult(c *gin.Context, intent oauthIntent, query url.Values) {
+	returnPath := intent.ReturnTo
+	if returnPath == "" {
+		returnPath = "/panel"
+	}
+	target, err := url.Parse(returnPath)
+	if err != nil {
+		target = &url.URL{Path: "/panel"}
+	}
+	values := target.Query()
+	values.Del("oauth_linked")
+	values.Del("oauth_link_error")
+	for key, items := range query {
+		for _, item := range items {
+			values.Set(key, item)
+		}
+	}
+	target.RawQuery = values.Encode()
+	c.Redirect(oauthRedirectStatus(c), intent.Frontend+target.String())
+}
+
+// completeOAuthLink binds an OAuth identity to the already-authenticated web
+// user captured in the intent. It never creates a session, never enrolls a new
+// user and never moves an identity away from another account. The provider
+// email may differ from the account email (Apple Hide My Email, multi-email
+// accounts); ownership is proven by the authenticated session plus the
+// provider's verified subject.
+func (h *handler) completeOAuthLink(c *gin.Context, intent oauthIntent, providerName string, profile *auth.OAuthUserProfile) {
+	ctx := c.Request.Context()
+	fail := func(code string) {
+		redirectOAuthLinkResult(c, intent, url.Values{"oauth_link_error": {code}})
+	}
+	if !profile.Verified {
+		fail("email_not_verified")
+		return
+	}
+	user, err := h.store.GetUserByID(ctx, intent.LinkUserID)
+	if err != nil || user == nil {
+		fail("oauth_user_unavailable")
+		return
+	}
+	if !user.Active || user.ArchivedAt != nil {
+		fail("account_suspended")
+		return
+	}
+	if !user.EmailVerified {
+		fail("email_not_verified")
+		return
+	}
+	if h.isReadOnlyAccount(user) {
+		fail("read_only_account")
+		return
+	}
+	owner, err := h.store.GetOAuthIdentityUserID(ctx, providerName, profile.ID)
+	switch {
+	case err == nil:
+		if owner != user.ID {
+			fail("identity_already_linked")
+			return
+		}
+	case errors.Is(err, store.ErrUserNotFound):
+		if err := h.store.CreateIdentity(ctx, &store.Identity{UserID: user.ID, Provider: providerName, ExternalID: profile.ID}); err != nil {
+			// A concurrent bind may have won the race; never overwrite it.
+			if owner, lookupErr := h.store.GetOAuthIdentityUserID(ctx, providerName, profile.ID); lookupErr == nil && owner == user.ID {
+				break
+			} else if lookupErr == nil {
+				fail("identity_already_linked")
+				return
+			}
+			fail("oauth_link_failed")
+			return
+		}
+	default:
+		fail("oauth_link_failed")
+		return
+	}
+	redirectOAuthLinkResult(c, intent, url.Values{"oauth_linked": {providerName}})
+}
+
+func (h *handler) listOAuthIdentities(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user, ok := h.requireAuthenticatedUser(c)
+	if !ok {
+		return
+	}
+	identities, err := h.store.ListOAuthIdentitiesByUser(c.Request.Context(), user.ID)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "oauth_identities_unavailable", "failed to load linked providers")
+		return
+	}
+	linked := map[string]bool{}
+	for _, identity := range identities {
+		linked[identity.Provider] = true
+	}
+	available := make([]string, 0, len(h.oauthProviders))
+	for name := range h.oauthProviders {
+		available = append(available, name)
+	}
+	sort.Strings(available)
+	providers := make([]string, 0, len(linked))
+	for name := range linked {
+		providers = append(providers, name)
+	}
+	sort.Strings(providers)
+	out := make([]gin.H, 0, len(providers))
+	for _, name := range providers {
+		out = append(out, gin.H{"provider": name, "linked": true})
+	}
+	c.JSON(http.StatusOK, gin.H{"identities": out, "availableProviders": available})
 }
 
 func oauthBrowserCode(code, browserHash string) string {

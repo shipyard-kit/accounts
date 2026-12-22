@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 )
@@ -70,6 +71,43 @@ func (s *memoryStore) GetOAuthIdentityUserID(_ context.Context, provider, extern
 		return identity.UserID, nil
 	}
 	return "", ErrUserNotFound
+}
+
+// ListOAuthIdentitiesByUser returns the external identities bound to a user,
+// ordered by provider then creation time.
+func (s *postgresStore) ListOAuthIdentitiesByUser(ctx context.Context, userID string) ([]Identity, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT user_uuid::text, provider, external_id, created_at FROM identities WHERE user_uuid = $1::uuid ORDER BY provider, created_at`, strings.TrimSpace(userID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Identity
+	for rows.Next() {
+		var identity Identity
+		if err := rows.Scan(&identity.UserID, &identity.Provider, &identity.ExternalID, &identity.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, identity)
+	}
+	return out, rows.Err()
+}
+
+func (s *memoryStore) ListOAuthIdentitiesByUser(_ context.Context, userID string) ([]Identity, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Identity
+	for _, identity := range s.identities {
+		if identity != nil && identity.UserID == userID {
+			out = append(out, *identity)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Provider != out[j].Provider {
+			return out[i].Provider < out[j].Provider
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out, nil
 }
 
 // Enrollment records are short-lived OAuth artifacts with namespaced keys.
