@@ -79,5 +79,6 @@ func (h *handler) handleAppleNotification(c *gin.Context, pin string, now time.T
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
+	h.invalidateAgentUsersCache()
 	c.Status(http.StatusNoContent)
 }

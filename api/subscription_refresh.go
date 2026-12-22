@@ -19,6 +19,9 @@ func (h *handler) refreshSubscriptionState(c *gin.Context) {
 	if _, err := h.reconcileSubscriptionPurchase(c.Request.Context(), user.ID); err != nil {
 		slog.Warn("subscription refresh reconcile failed", "userID", user.ID, "err", err)
 	}
+	if err := h.reconcileSubscriptionAccessAt(c.Request.Context(), user, time.Now().UTC()); err != nil {
+		slog.Warn("subscription refresh access reconcile failed", "userID", user.ID, "err", err)
+	}
 	h.invalidateAgentUsersCache()
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
