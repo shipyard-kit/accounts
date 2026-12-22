@@ -188,3 +188,65 @@ func TestAppleExactPeriodAndStripeProtection(t *testing.T) {
 		})
 	}
 }
+
+func TestAppleIAPAllowsUnverifiedEmail(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	u := &store.User{
+		Name:          "unverified-iap",
+		Email:         "unverified-iap@example.com",
+		EmailVerified: false,
+		Active:        true,
+		Level:         store.LevelUser,
+		Role:          store.RoleUser,
+		Groups:        []string{"User"},
+		ProxyUUID:     uuid.NewString(),
+	}
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(ctx, "unv-session", u.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	RegisterRoutes(r, WithStore(st))
+
+	catReq := httptest.NewRequest("GET", "/api/account/apple/catalog", nil)
+	catReq.Header.Set("Authorization", "Bearer unv-session")
+	catRec := httptest.NewRecorder()
+	r.ServeHTTP(catRec, catReq)
+	if catRec.Code != 200 {
+		t.Fatalf("expected 200 catalog for unverified user, got %d %s", catRec.Code, catRec.Body.String())
+	}
+	var out struct {
+		AppAccountToken string
+		Products        []struct{ ProductID, PlanID string }
+	}
+	if json.Unmarshal(catRec.Body.Bytes(), &out) != nil || out.AppAccountToken != u.ID || len(out.Products) != 3 {
+		t.Fatalf("unexpected catalog body: %s", catRec.Body.String())
+	}
+
+	h := &handler{store: st}
+	if err := st.UpsertBillingPlan(ctx, &store.BillingPlan{PlanID: "PLUS", PackageName: "plus", IncludedQuotaBytes: 100, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	end := now.Add(24 * time.Hour)
+	tx := appleTransaction{
+		TransactionID:         "unv-tx-1",
+		OriginalTransactionID: "unv-tx-1",
+		ProductID:             appleProducts[0].ProductID,
+		Environment:           "Sandbox",
+		PurchaseDate:          now.Add(-time.Minute).UnixMilli(),
+		ExpiresDate:           end.UnixMilli(),
+		SignedDate:            now.UnixMilli(),
+		AppAccountToken:       u.ID,
+	}
+	if err := h.syncAppleTransaction(ctx, u, tx); err != nil {
+		t.Fatalf("syncAppleTransaction failed for unverified user: %v", err)
+	}
+	q, err := st.GetAccountQuotaState(ctx, u.ID)
+	if err != nil || q == nil || q.RemainingIncludedQuota != 100 || q.ProxyAccessState != "active" {
+		t.Fatalf("unexpected quota state for unverified Apple IAP user: %+v err=%v", q, err)
+	}
+}

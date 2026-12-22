@@ -641,8 +641,6 @@ func TestBillingEndpointsRequireVerifiedEmail(t *testing.T) {
 		{http.MethodPost, "/api/auth/stripe/subscription/retry", `{}`},
 		{http.MethodPost, "/api/auth/stripe/subscription/renewal/preview", `{}`},
 		{http.MethodPost, "/api/auth/stripe/subscription/renewal", `{}`},
-		{http.MethodGet, "/api/account/apple/catalog", ""},
-		{http.MethodPost, "/api/account/apple/sync", `{"signedTransactionInfo":"dummy"}`},
 	}
 
 	for _, tc := range cases {
@@ -665,6 +663,27 @@ func TestBillingEndpointsRequireVerifiedEmail(t *testing.T) {
 			}
 		})
 	}
+
+	// Apple In-App Purchase endpoints do not require extra email verification.
+	t.Run("GET /api/account/apple/catalog allowed unverified", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/account/apple/catalog", nil)
+		req.Header.Set("Authorization", "Bearer "+sessionToken)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "email_not_verified") {
+			t.Fatalf("GET /api/account/apple/catalog: expected 200 OK, got %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("POST /api/account/apple/sync allowed unverified", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/account/apple/sync", strings.NewReader(`{"signedTransactionInfo":"dummy"}`))
+		req.Header.Set("Authorization", "Bearer "+sessionToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_transaction") {
+			t.Fatalf("POST /api/account/apple/sync: expected 400 invalid_transaction, got %d %s", rec.Code, rec.Body.String())
+		}
+	})
 
 	// Server-to-server webhooks must not require user email verification.
 	for _, path := range []string{"/api/billing/apple/notifications", "/api/billing/stripe/webhook"} {
