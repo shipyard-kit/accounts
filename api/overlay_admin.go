@@ -625,7 +625,6 @@ func (h *handler) requireXConnectZeroAccess(c *gin.Context, permission string) (
 		respondError(c, http.StatusForbidden, "forbidden", "insufficient permissions")
 		return nil, false
 	}
-	return user, true
 }
 
 func respondOverlayAdminError(c *gin.Context, err error) {
