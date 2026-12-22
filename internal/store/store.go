@@ -754,6 +754,7 @@ type Store interface {
 	ReferralExtensionEnd(ctx context.Context, subscriptionUUID string) (time.Time, error)
 	CreateIdentity(ctx context.Context, identity *Identity) error
 	GetOAuthIdentityUserID(ctx context.Context, provider, externalID string) (string, error)
+	ListOAuthIdentitiesByUser(ctx context.Context, userID string) ([]Identity, error)
 	CreateOAuthUser(ctx context.Context, user *User, identity *Identity, referralCode string) error
 	ListUsers(ctx context.Context) ([]User, error)
 	ListUsersPage(ctx context.Context, afterID string, limit int) ([]User, error)

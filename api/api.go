@@ -644,6 +644,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.GET("/admin/users/:userId/network-access", h.adminGetNetworkMembership)
 	authProtected.PUT("/admin/users/:userId/network-access", h.adminPutNetworkMembership)
 	authProtected.GET("/session", h.session)
+	authProtected.GET("/oauth/identities", h.listOAuthIdentities)
 	authProtected.DELETE("/session", h.deleteSession)
 	authProtected.GET("/xworkmate/profile", h.getXWorkmateProfile)
 	authProtected.GET("/xworkmate/profile/sync", h.getXWorkmateProfileSync)
