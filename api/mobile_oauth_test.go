@@ -62,7 +62,7 @@ func TestMobileOAuthAvailabilityAndParameterValidation(t *testing.T) {
 		return w
 	}
 
-	// Unconfigured github and unsupported providers (apple, unknown) return 404.
+	// Unconfigured github, unconfigured apple, and unknown providers return 404.
 	for _, p := range []string{"github", "apple", "unknown"} {
 		for _, suffix := range []string{"?availability=1", ""} {
 			w := get("/api/auth/oauth/mobile/" + p + suffix)
@@ -72,7 +72,7 @@ func TestMobileOAuthAvailabilityAndParameterValidation(t *testing.T) {
 		}
 	}
 
-	// Configured google advertises S256 with no-store cache headers.
+	// Configured google advertises S256 and loopback with no-store cache headers.
 	avail := get("/api/auth/oauth/mobile/google?availability=1")
 	if avail.Code != http.StatusOK {
 		t.Fatalf("availability: got %d %s", avail.Code, avail.Body.String())
@@ -80,9 +80,29 @@ func TestMobileOAuthAvailabilityAndParameterValidation(t *testing.T) {
 	if avail.Header().Get("Cache-Control") != "no-store" || avail.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("expected no-store and no-referrer headers, got %v", avail.Header())
 	}
-	var payload map[string]string
-	if err := json.Unmarshal(avail.Body.Bytes(), &payload); err != nil || payload["mobileOAuth"] != "S256" {
+	var payload map[string]any
+	if err := json.Unmarshal(avail.Body.Bytes(), &payload); err != nil || payload["mobileOAuth"] != "S256" || payload["loopback"] != true {
 		t.Fatalf("unexpected availability body: %s", avail.Body.String())
+	}
+
+	// Configured apple advertises S256 and loopback while unknown providers still return 404.
+	appleRouter := gin.New()
+	RegisterRoutes(appleRouter, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"apple": &stubOAuthProvider{},
+	}))
+	appleAvail := httptest.NewRecorder()
+	appleRouter.ServeHTTP(appleAvail, httptest.NewRequest(http.MethodGet, "/api/auth/oauth/mobile/apple?availability=1", nil))
+	if appleAvail.Code != http.StatusOK {
+		t.Fatalf("apple availability: got %d %s", appleAvail.Code, appleAvail.Body.String())
+	}
+	var applePayload map[string]any
+	if err := json.Unmarshal(appleAvail.Body.Bytes(), &applePayload); err != nil || applePayload["mobileOAuth"] != "S256" || applePayload["loopback"] != true {
+		t.Fatalf("unexpected apple availability body: %s", appleAvail.Body.String())
+	}
+	unknownAvail := httptest.NewRecorder()
+	appleRouter.ServeHTTP(unknownAvail, httptest.NewRequest(http.MethodGet, "/api/auth/oauth/mobile/unknown?availability=1", nil))
+	if unknownAvail.Code != http.StatusNotFound || !strings.Contains(unknownAvail.Body.String(), "provider_not_found") {
+		t.Fatalf("unknown provider: got %d %s, want 404 provider_not_found", unknownAvail.Code, unknownAvail.Body.String())
 	}
 
 	validState := strings.Repeat("b", 64)
@@ -660,4 +680,212 @@ func TestExchangeTokenRejectsArchivedUser(t *testing.T) {
 	router := gin.New()
 	RegisterRoutes(router, WithStore(st))
 	postOAuthExchange(t, router, map[string]string{"exchange_code": code}, "", http.StatusForbidden)
+}
+
+func TestMobileOAuthAppleFormPostCallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	mail := &testEmailSender{}
+	profile := &auth.OAuthUserProfile{
+		ID:       "apple-mobile-1",
+		Email:    "apple-mobile@example.invalid",
+		Verified: true,
+	}
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithEmailSender(mail), WithEmailVerification(false),
+		WithOAuthProviders(map[string]auth.OAuthProvider{
+			"apple": &stubOAuthProvider{profile: profile},
+		}))
+
+	// 1. First login via Apple form_post callback carries user JSON name and requires OTP enrollment.
+	state := strings.Repeat("a", 64)
+	opened := httptest.NewRecorder()
+	router.ServeHTTP(opened, httptest.NewRequest(http.MethodGet, mobileStartURL("apple", state, mockOAuthBrowserKey), nil))
+	if opened.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 start redirect, got %d %s", opened.Code, opened.Body.String())
+	}
+	stateCookie := findCookie(opened.Result().Cookies(), oauthStateCookie)
+	if stateCookie == nil || !stateCookie.Secure || !stateCookie.HttpOnly || stateCookie.SameSite != http.SameSiteNoneMode {
+		t.Fatalf("expected SameSite=None Secure HttpOnly state cookie for Apple mobile OAuth, got %+v", stateCookie)
+	}
+	loc, _ := url.Parse(opened.Header().Get("Location"))
+	providerState := loc.Query().Get("state")
+	if providerState == "" || providerState == state {
+		t.Fatalf("expected independent provider state, got %s", opened.Header().Get("Location"))
+	}
+
+	form := url.Values{
+		"code":  {"apple-code"},
+		"state": {providerState},
+		"user":  {`{"name":{"firstName":"Ada","lastName":"Lovelace"},"email":"apple-mobile@example.invalid"}`},
+	}
+	cbReq := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/callback/apple", strings.NewReader(form.Encode()))
+	cbReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	cbReq.AddCookie(stateCookie)
+	cbRec := httptest.NewRecorder()
+	router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 See Other for Apple mobile form_post callback, got %d %s", cbRec.Code, cbRec.Body.String())
+	}
+	cleared := findCookie(cbRec.Result().Cookies(), oauthStateCookie)
+	if cleared == nil || cleared.MaxAge != -1 || !cleared.Secure || cleared.SameSite != http.SameSiteNoneMode {
+		t.Fatalf("expected cleared SameSite=None Secure state cookie, got %+v", cleared)
+	}
+	redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+	if redirect == nil || redirect.Scheme != "plus.svc.xconnect.auth" || redirect.Host != "oauth" || redirect.Path != "/callback" ||
+		redirect.Query().Get("state") != state || !strings.HasPrefix(redirect.Query().Get("exchange_code"), "bind_web_") {
+		t.Fatalf("unexpected Apple mobile redirect: %s", cbRec.Header().Get("Location"))
+	}
+	if _, err := st.GetUserByEmail(ctx, profile.Email); !errors.Is(err, store.ErrUserNotFound) {
+		t.Fatalf("account created before OTP: %v", err)
+	}
+
+	pending := postOAuthExchange(t, router, map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}, mockOAuthBrowserKey, http.StatusOK)
+	enrollmentToken, _ := pending["enrollmentToken"].(string)
+	if pending["requiresEmailBinding"] != true || enrollmentToken == "" || pending["email"] != profile.Email {
+		t.Fatalf("unexpected pending payload: %+v", pending)
+	}
+	postOAuthExchange(t, router, map[string]string{"action": "send_email", "enrollment_token": enrollmentToken}, "", http.StatusOK)
+	msg, ok := mail.last()
+	if !ok || len(msg.To) != 1 || msg.To[0] != profile.Email {
+		t.Fatal("OTP email not delivered to expected address")
+	}
+	otp := extractVerificationCodeFromMessage(t, msg)
+	session := postOAuthExchange(t, router, map[string]string{"action": "confirm_email", "enrollment_token": enrollmentToken, "code": otp}, "", http.StatusOK)
+	if session["token"] == nil {
+		t.Fatalf("expected session token after OTP, got %+v", session)
+	}
+	created, err := st.GetUserByEmail(ctx, profile.Email)
+	if err != nil || !created.EmailVerified || created.Name != "Ada Lovelace" {
+		t.Fatalf("unexpected created Apple user: %+v err=%v", created, err)
+	}
+	linkedID, err := st.GetOAuthIdentityUserID(ctx, "apple", profile.ID)
+	if err != nil || linkedID != created.ID {
+		t.Fatalf("expected apple identity linked to %s, got %q err=%v", created.ID, linkedID, err)
+	}
+
+	// 2. Cancel via form_post error=user_cancelled_authorize redirects with oauth_cancelled and clears cookie.
+	cancelState := strings.Repeat("b", 64)
+	cancelOpen := httptest.NewRecorder()
+	router.ServeHTTP(cancelOpen, httptest.NewRequest(http.MethodGet, mobileStartURL("apple", cancelState, mockOAuthBrowserKey), nil))
+	cancelCookie := findCookie(cancelOpen.Result().Cookies(), oauthStateCookie)
+	cancelLoc, _ := url.Parse(cancelOpen.Header().Get("Location"))
+	cancelForm := url.Values{
+		"error": {"user_cancelled_authorize"},
+		"state": {cancelLoc.Query().Get("state")},
+	}
+	cancelReq := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/callback/apple", strings.NewReader(cancelForm.Encode()))
+	cancelReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	cancelReq.AddCookie(cancelCookie)
+	cancelRec := httptest.NewRecorder()
+	router.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 on Apple mobile cancel, got %d %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	cancelCleared := findCookie(cancelRec.Result().Cookies(), oauthStateCookie)
+	if cancelCleared == nil || cancelCleared.MaxAge != -1 || !cancelCleared.Secure || cancelCleared.SameSite != http.SameSiteNoneMode {
+		t.Fatalf("expected cleared SameSite=None Secure state cookie on cancel, got %+v", cancelCleared)
+	}
+	cancelRedirect, _ := url.Parse(cancelRec.Header().Get("Location"))
+	if cancelRedirect == nil || cancelRedirect.Scheme != "plus.svc.xconnect.auth" || cancelRedirect.Host != "oauth" || cancelRedirect.Path != "/callback" ||
+		cancelRedirect.Query().Get("error") != "oauth_cancelled" || cancelRedirect.Query().Get("state") != cancelState || len(cancelRedirect.Query()) != 2 {
+		t.Fatalf("unexpected Apple mobile cancel redirect: %s", cancelRec.Header().Get("Location"))
+	}
+}
+
+func TestMobileOAuthDesktopLoopbackRedirect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	profile := &auth.OAuthUserProfile{ID: "desktop-g-1", Email: "desktop@example.invalid", Verified: true}
+	user := seedActiveUser(t, st, "Desktop User", profile.Email, uuid.NewString())
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": &stubOAuthProvider{profile: profile},
+	}))
+
+	// 1. Valid redirect_port redirects 303 to http://127.0.0.1:<port>/oauth/callback.
+	state := strings.Repeat("d", 64)
+	opened := httptest.NewRecorder()
+	router.ServeHTTP(opened, httptest.NewRequest(http.MethodGet, mobileStartURL("google", state, mockOAuthBrowserKey)+"&redirect_port=45678", nil))
+	if opened.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 start redirect, got %d %s", opened.Code, opened.Body.String())
+	}
+	stateCookie := findCookie(opened.Result().Cookies(), oauthStateCookie)
+	loc, _ := url.Parse(opened.Header().Get("Location"))
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/google?code=stub&state="+loc.Query().Get("state"), nil)
+	cbReq.AddCookie(stateCookie)
+	cbRec := httptest.NewRecorder()
+	router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 loopback callback, got %d %s", cbRec.Code, cbRec.Body.String())
+	}
+	redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+	if redirect == nil || redirect.Scheme != "http" || redirect.Host != "127.0.0.1:45678" || redirect.Path != "/oauth/callback" ||
+		redirect.Query().Get("state") != state || redirect.Query().Get("exchange_code") == "" || len(redirect.Query()) != 2 {
+		t.Fatalf("unexpected loopback redirect: %s", cbRec.Header().Get("Location"))
+	}
+	data := postOAuthExchange(t, router, map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}, mockOAuthBrowserKey, http.StatusOK)
+	if data["token"] == nil {
+		t.Fatalf("expected session token, got %+v", data)
+	}
+	linkedID, err := st.GetOAuthIdentityUserID(ctx, "google", profile.ID)
+	if err != nil || linkedID != user.ID {
+		t.Fatalf("expected identity linked to %s, got %q err=%v", user.ID, linkedID, err)
+	}
+
+	// 2. Cancel redirects 303 to loopback callback with error=oauth_cancelled.
+	cancelState := strings.Repeat("e", 64)
+	cancelOpen := httptest.NewRecorder()
+	router.ServeHTTP(cancelOpen, httptest.NewRequest(http.MethodGet, mobileStartURL("google", cancelState, mockOAuthBrowserKey)+"&redirect_port=45678", nil))
+	cancelLoc, _ := url.Parse(cancelOpen.Header().Get("Location"))
+	cancelReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/google?error=access_denied&state="+cancelLoc.Query().Get("state"), nil)
+	cancelReq.AddCookie(findCookie(cancelOpen.Result().Cookies(), oauthStateCookie))
+	cancelRec := httptest.NewRecorder()
+	router.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 loopback cancel redirect, got %d %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	cancelRedirect, _ := url.Parse(cancelRec.Header().Get("Location"))
+	if cancelRedirect == nil || cancelRedirect.Scheme != "http" || cancelRedirect.Host != "127.0.0.1:45678" || cancelRedirect.Path != "/oauth/callback" ||
+		cancelRedirect.Query().Get("error") != "oauth_cancelled" || cancelRedirect.Query().Get("state") != cancelState || len(cancelRedirect.Query()) != 2 {
+		t.Fatalf("unexpected loopback cancel redirect: %s", cancelRec.Header().Get("Location"))
+	}
+
+	// 3. Invalid redirect_port values are rejected with 400 invalid_request.
+	for _, badPort := range []string{"0", "80", "1023", "65536", "-1", "abc", "8080@evil.com", "04567", "+4567"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, mobileStartURL("google", state, mockOAuthBrowserKey)+"&redirect_port="+url.QueryEscape(badPort), nil))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_request") {
+			t.Fatalf("redirect_port=%q: got %d %s, want 400 invalid_request", badPort, w.Code, w.Body.String())
+		}
+	}
+
+	// 4. Stored intent with out-of-range LoopbackPort is rejected on callback.
+	tamperedState := strings.Repeat("f", 64)
+	browserSum := sha256.Sum256([]byte(mockOAuthBrowserKey))
+	intentJSON, _ := json.Marshal(oauthIntent{
+		Provider:     "google",
+		MobileState:  strings.Repeat("9", 64),
+		BrowserHash:  hex.EncodeToString(browserSum[:]),
+		LoopbackPort: 80,
+	})
+	exp := time.Now().Add(time.Minute)
+	if err := st.CreateOAuthExchangeCode(ctx, oauthRecordKey("state", tamperedState), string(intentJSON), exp, exp); err != nil {
+		t.Fatal(err)
+	}
+	tamperedReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/google?code=stub&state="+tamperedState, nil)
+	tamperedReq.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: tamperedState})
+	tamperedRec := httptest.NewRecorder()
+	router.ServeHTTP(tamperedRec, tamperedReq)
+	if tamperedRec.Code != http.StatusBadRequest || !strings.Contains(tamperedRec.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("tampered LoopbackPort callback: got %d %s, want 400 invalid_oauth_state", tamperedRec.Code, tamperedRec.Body.String())
+	}
 }

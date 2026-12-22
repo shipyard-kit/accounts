@@ -9,10 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -35,12 +37,13 @@ const (
 )
 
 type oauthIntent struct {
-	MobileState string
-	BrowserHash string
-	Provider    string
-	Frontend    string
-	ReturnTo    string
-	Referral    string
+	MobileState  string
+	BrowserHash  string
+	Provider     string
+	Frontend     string
+	ReturnTo     string
+	Referral     string
+	LoopbackPort int `json:",omitempty"`
 }
 
 type oauthEnrollment struct {
@@ -224,18 +227,20 @@ func parseAppleUserName(raw string) string {
 	return strings.Join(parts, " ")
 }
 
-// mobileOAuthLogin uses a fixed return scheme. The browser never receives
-// the verifier. Exchange reuses X-OAuth-Browser-Key (64 lowercase hex chars).
+// mobileOAuthLogin uses a fixed return scheme, or an optional RFC 8252
+// loopback redirect on 127.0.0.1:<redirect_port>/oauth/callback for desktop.
+// The browser never receives the verifier. Exchange reuses X-OAuth-Browser-Key
+// (64 lowercase hex chars).
 func (h *handler) mobileOAuthLogin(c *gin.Context) {
 	provider := c.Param("provider")
-	if (provider != "github" && provider != "google") || h.oauthProviders[provider] == nil {
+	if (provider != "github" && provider != "google" && provider != "apple") || h.oauthProviders[provider] == nil {
 		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
 		return
 	}
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	if c.Query("availability") == "1" {
-		c.JSON(http.StatusOK, gin.H{"mobileOAuth": "S256"})
+		c.JSON(http.StatusOK, gin.H{"mobileOAuth": "S256", "loopback": true})
 		return
 	}
 	state := c.Query("state")
@@ -245,7 +250,16 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid mobile OAuth parameters")
 		return
 	}
-	h.startOAuth(c, oauthIntent{Provider: provider, MobileState: state, BrowserHash: hex.EncodeToString(raw)})
+	var loopbackPort int
+	if rawPort := c.Query("redirect_port"); rawPort != "" {
+		port, err := strconv.Atoi(rawPort)
+		if err != nil || strconv.Itoa(port) != rawPort || port < 1024 || port > 65535 {
+			respondError(c, http.StatusBadRequest, "invalid_request", "invalid redirect_port")
+			return
+		}
+		loopbackPort = port
+	}
+	h.startOAuth(c, oauthIntent{Provider: provider, MobileState: state, BrowserHash: hex.EncodeToString(raw), LoopbackPort: loopbackPort})
 }
 
 func (h *handler) oauthLogin(c *gin.Context) {
@@ -309,7 +323,8 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		return
 	}
 	if intent.MobileState != "" {
-		if !validOAuthToken(intent.MobileState) || intent.BrowserHash == "" {
+		validPort := intent.LoopbackPort == 0 || (intent.LoopbackPort >= 1024 && intent.LoopbackPort <= 65535)
+		if !validOAuthToken(intent.MobileState) || intent.BrowserHash == "" || !validPort {
 			respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 			return
 		}
@@ -456,6 +471,10 @@ func redirectOAuthError(c *gin.Context, intent oauthIntent, errCode string) {
 func redirectOAuthResult(c *gin.Context, intent oauthIntent, query url.Values) {
 	if intent.MobileState != "" {
 		query.Set("state", intent.MobileState)
+		if intent.LoopbackPort >= 1024 && intent.LoopbackPort <= 65535 {
+			c.Redirect(http.StatusSeeOther, fmt.Sprintf("http://127.0.0.1:%d/oauth/callback?%s", intent.LoopbackPort, query.Encode()))
+			return
+		}
 		c.Redirect(http.StatusSeeOther, "plus.svc.xconnect.auth://oauth/callback?"+query.Encode())
 		return
 	}
