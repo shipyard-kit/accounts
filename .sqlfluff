@@ -1,0 +1,48 @@
+; Analyze-only SQLFluff configuration template for PostgreSQL repositories.
+; Copy to repository root as `.sqlfluff` (e.g. `shipyard-kit/accounts`).
+;
+; IMPORTANT — Report-only debt mode:
+; - NEVER run `sqlfluff fix` or bulk-reformat historical migrations (`sql/migrations/*.up.sql`
+;   or legacy timestamped scripts in `sql/`). Rewriting applied migrations invalidates checksums
+;   and destroys git blame history.
+; - Run `sqlfluff lint --format json` strictly on changed/incremental `*.up.sql` files or
+;   new schema definitions in read-only audit mode.
+; - Excludes `sql/migrations/tests/` and `sql/init/` per Phase 3 onboarding rules.
+
+[sqlfluff]
+dialect = postgres
+templater = raw
+max_line_length = 120
+encoding = utf8
+# Keep SQLFluff in advisory/report-only mode; exclude high-churn formatting-only rules
+# that generate noise across existing PostgreSQL DDL.
+exclude_rules = layout.spacing,layout.indent,layout.long_lines,aliasing.length
+ignore = parsing
+ignore_templated_areas = True
+processes = 2
+large_file_skip_byte_limit = 50000
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.identifiers]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:convention.not_equal]
+preferred_not_equal_style = c_style
+
+[sqlfluff:rules:references.consistent]
+single_table_references = consistent
+
+[sqlfluff:indentation]
+indent_unit = space
+tab_space_size = 2
+
+[sqlfluff:layout:type:comma]
+line_position = trailing
