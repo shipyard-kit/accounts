@@ -437,3 +437,189 @@ func TestSubscriptionReadsAndChangesInvalidateCache(t *testing.T) {
 		t.Fatalf("expected agentUsersCache invalidated on pauseTrafficOrFallbackWhitelist, got %d", len(h.agentUsersCache))
 	}
 }
+
+func TestAppleIAPGrantedDespiteActiveManualValidity(t *testing.T) {
+	const gib = int64(1 << 30)
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setupPlans := func(t *testing.T, ctx context.Context, st store.Store) {
+		t.Helper()
+		must(t, st.UpsertBillingPlan(ctx, &store.BillingPlan{
+			PlanID:             "PLUS",
+			PackageName:        "plus",
+			IncludedQuotaBytes: 30 * gib,
+			Active:             true,
+		}))
+		must(t, st.UpsertBillingPlan(ctx, &store.BillingPlan{
+			PlanID:              "PRO-MONTHLY-V2",
+			PackageName:         "pro",
+			IncludedQuotaBytes:  60 * gib,
+			HighSpeedQuotaBytes: 30 * gib,
+			Active:              true,
+		}))
+	}
+
+	seedManualUser := func(t *testing.T, ctx context.Context, st store.Store, email string, now time.Time) *store.User {
+		t.Helper()
+		u := seedActiveUser(t, st, "ManualGrant", email, uuid.NewString())
+		validFrom := now.Add(-90 * 24 * time.Hour)
+		validUntil := now.Add(240 * 24 * time.Hour)
+		u.SubscriptionValidFrom = &validFrom
+		u.SubscriptionValidUntil = &validUntil
+		u.Groups = []string{"User", store.SubscriptionListedGroup, "segment:subscribed", "segment:yearly", "subscription:source-plan:plus"}
+		must(t, st.UpdateUser(ctx, u))
+		return u
+	}
+
+	t.Run("with_expired_stripe_and_paused_plus_overlap", func(t *testing.T) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Second)
+		st := store.NewMemoryStore()
+		setupPlans(t, ctx, st)
+		u := seedManualUser(t, ctx, st, "manual-stripe-apple@example.com", now)
+
+		must(t, st.UpsertAccountBillingProfile(ctx, &store.AccountBillingProfile{
+			AccountUUID:         u.ID,
+			PackageName:         "plus",
+			IncludedQuotaBytes:  30 * gib,
+			HighSpeedQuotaBytes: 0,
+			PricingRuleVersion:  "plan:PLUS",
+		}))
+		pStart := now.Add(-13 * 24 * time.Hour)
+		pEnd := now.Add(9 * 24 * time.Hour)
+		must(t, st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{
+			AccountUUID:             u.ID,
+			RemainingIncludedQuota:  0,
+			RemainingHighSpeedQuota: 0,
+			ThrottleState:           "normal",
+			SuspendState:            "active",
+			ProxyAccessState:        "paused",
+			PeriodStart:             &pStart,
+			PeriodEnd:               &pEnd,
+			EffectiveAt:             now.Add(-time.Hour),
+		}))
+		must(t, st.UpsertSubscription(ctx, &store.Subscription{
+			UserID:     u.ID,
+			Provider:   "stripe",
+			Kind:       "subscription",
+			ExternalID: "sub_expired_stripe",
+			PlanID:     "PRO-MONTHLY-V2",
+			Status:     "active",
+			Meta: map[string]any{
+				"startsAt":  now.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano),
+				"expiresAt": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano),
+			},
+		}))
+		appleStart := now.Add(-time.Hour)
+		appleEnd := now.Add(23 * time.Hour)
+		must(t, st.UpsertSubscription(ctx, &store.Subscription{
+			UserID:     u.ID,
+			Provider:   "apple",
+			Kind:       "subscription",
+			ExternalID: "apple:Sandbox:orig-manual-1",
+			PlanID:     "PRO-MONTHLY-V2",
+			Status:     "active",
+			Meta: map[string]any{
+				"purchaseDate": appleStart.Format(time.RFC3339Nano),
+				"expiresAt":    appleEnd.Format(time.RFC3339Nano),
+			},
+		}))
+
+		h := &handler{
+			store:           st,
+			agentUsersCache: map[string]cachedAgentUsersEntry{"node-1": {expiresAt: now.Add(time.Minute)}},
+		}
+		must(t, h.reconcileSubscriptionAccessAt(ctx, u, now))
+
+		profile, err := st.GetAccountBillingProfile(ctx, u.ID)
+		must(t, err)
+		if profile.PricingRuleVersion != "plan:PRO-MONTHLY-V2" || profile.PackageName != "pro" {
+			t.Fatalf("expected plan:PRO-MONTHLY-V2/pro, got %+v", profile)
+		}
+		q, err := st.GetAccountQuotaState(ctx, u.ID)
+		must(t, err)
+		if q.ProxyAccessState != "active" || q.RemainingIncludedQuota != 30*gib || q.RemainingHighSpeedQuota != 30*gib {
+			t.Fatalf("expected active 30GiB+30GiB HS after overlap grant, got %+v", q)
+		}
+		if len(h.agentUsersCache) != 0 {
+			t.Fatalf("expected agentUsersCache invalidated, got %d entries", len(h.agentUsersCache))
+		}
+		subs, err := st.ListSubscriptionsByUser(ctx, u.ID)
+		must(t, err)
+		var granted bool
+		for _, s := range subs {
+			if s.Provider == "apple" && s.Meta["granted"] == true {
+				granted = true
+			}
+		}
+		if !granted {
+			t.Fatalf("expected apple subscription marked granted=true, got %+v", subs)
+		}
+
+		// Re-running reconcile must remain idempotent and preserve consumed quota.
+		q.RemainingIncludedQuota = 10 * gib
+		must(t, st.UpsertAccountQuotaState(ctx, q))
+		must(t, h.reconcileSubscriptionAccessAt(ctx, u, now.Add(time.Minute)))
+		q, err = st.GetAccountQuotaState(ctx, u.ID)
+		must(t, err)
+		if q.RemainingIncludedQuota != 10*gib {
+			t.Fatalf("expected idempotent reconcile to preserve quota, got %d", q.RemainingIncludedQuota)
+		}
+	})
+
+	t.Run("without_stripe_grants_apple_and_preserves_manual_on_expiry", func(t *testing.T) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Second)
+		st := store.NewMemoryStore()
+		setupPlans(t, ctx, st)
+		u := seedManualUser(t, ctx, st, "manual-apple-only@example.com", now)
+
+		appleStart := now.Add(-time.Hour)
+		appleEnd := now.Add(23 * time.Hour)
+		must(t, st.UpsertSubscription(ctx, &store.Subscription{
+			UserID:     u.ID,
+			Provider:   "apple",
+			Kind:       "subscription",
+			ExternalID: "apple:Sandbox:orig-manual-2",
+			PlanID:     "PRO-MONTHLY-V2",
+			Status:     "active",
+			Meta: map[string]any{
+				"purchaseDate": appleStart.Format(time.RFC3339Nano),
+				"expiresAt":    appleEnd.Format(time.RFC3339Nano),
+			},
+		}))
+
+		h := &handler{
+			store:           st,
+			agentUsersCache: map[string]cachedAgentUsersEntry{"node-1": {expiresAt: now.Add(time.Minute)}},
+		}
+		must(t, h.reconcileSubscriptionAccessAt(ctx, u, now))
+
+		q, err := st.GetAccountQuotaState(ctx, u.ID)
+		must(t, err)
+		if q.ProxyAccessState != "active" || q.RemainingIncludedQuota != 60*gib || q.RemainingHighSpeedQuota != 30*gib {
+			t.Fatalf("expected active 60GiB+30GiB HS grant, got %+v", q)
+		}
+		if len(h.agentUsersCache) != 0 {
+			t.Fatalf("expected agentUsersCache invalidated, got %d entries", len(h.agentUsersCache))
+		}
+
+		// After Apple expires, manual validity must keep access active instead of pausing.
+		must(t, h.reconcileSubscriptionAccessAt(ctx, u, appleEnd.Add(time.Minute)))
+		subs, err := st.ListSubscriptionsByUser(ctx, u.ID)
+		must(t, err)
+		if len(subs) != 1 || subs[0].Status != "expired" {
+			t.Fatalf("expected apple sub marked expired, got %+v", subs)
+		}
+		q, err = st.GetAccountQuotaState(ctx, u.ID)
+		must(t, err)
+		if q.ProxyAccessState != "active" {
+			t.Fatalf("expected manual validity to prevent pause after apple expiry, got %+v", q)
+		}
+	})
+}
