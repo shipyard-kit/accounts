@@ -71,6 +71,8 @@ func (h *handler) appleSync(c *gin.Context) {
 		respondError(c, 503, "apple_sync_failed", "retry transaction sync")
 		return
 	}
+	h.invalidateAgentUsersCache()
+	c.Header("Cache-Control", "no-store")
 	c.JSON(200, gin.H{"ok": true})
 }
 

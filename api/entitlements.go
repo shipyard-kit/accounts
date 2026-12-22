@@ -474,7 +474,11 @@ func (h *handler) pauseTrafficOrFallbackWhitelist(ctx context.Context, userID st
 		state.PeriodStart = &periodStart
 		state.PeriodEnd = &periodEnd
 		state.EffectiveAt = now
-		return h.store.UpsertAccountQuotaState(ctx, state)
+		if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
+			return err
+		}
+		h.invalidateAgentUsersCache()
+		return nil
 	}
 
 	if existingProfile != nil &&
@@ -520,7 +524,11 @@ func (h *handler) pauseTrafficOrFallbackWhitelist(ctx context.Context, userID st
 	state.PeriodStart = nil
 	state.PeriodEnd = nil
 	state.EffectiveAt = now
-	return h.store.UpsertAccountQuotaState(ctx, state)
+	if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 func (h *handler) downgradeToFreePlan(ctx context.Context, userID string) error {

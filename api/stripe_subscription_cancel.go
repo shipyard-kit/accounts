@@ -219,6 +219,7 @@ func (h *handler) markLocalSubscriptionCancelled(ctx context.Context, sub *store
 	if user, err := h.store.GetUserByID(ctx, sub.UserID); err == nil && user != nil {
 		_ = h.reconcileSubscriptionAccessAt(ctx, user, now)
 	}
+	h.invalidateAgentUsersCache()
 }
 
 func (h *handler) applyLocalCancelingState(ctx context.Context, sub *store.Subscription, resolvedProfile string, end time.Time) error {
@@ -233,7 +234,11 @@ func (h *handler) applyLocalCancelingState(ctx context.Context, sub *store.Subsc
 	if resolvedProfile != "" {
 		sub.Meta["stripe_profile"] = resolvedProfile
 	}
-	return h.store.UpsertSubscription(ctx, sub)
+	if err := h.store.UpsertSubscription(ctx, sub); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 func (h *handler) applyLocalResumedState(ctx context.Context, sub *store.Subscription, resolvedProfile, remoteStatus string, end time.Time, resumeCount int) error {
@@ -256,7 +261,11 @@ func (h *handler) applyLocalResumedState(ctx context.Context, sub *store.Subscri
 	if resolvedProfile != "" {
 		sub.Meta["stripe_profile"] = resolvedProfile
 	}
-	return h.store.UpsertSubscription(ctx, sub)
+	if err := h.store.UpsertSubscription(ctx, sub); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 func isStripeClientValidationError(err error) bool {

@@ -190,6 +190,7 @@ func (h *handler) applyChannelGrant(ctx context.Context, id string, g channelGra
 		if err := h.store.UpsertAccountQuotaState(ctx, q); err != nil {
 			return err
 		}
+		h.invalidateAgentUsersCache()
 	} else if err := h.resetQuotaForPlan(ctx, id, g.plan, g.start, g.end); err != nil {
 		return err
 	}

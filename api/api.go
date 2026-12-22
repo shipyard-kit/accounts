@@ -3261,6 +3261,9 @@ func (h *handler) listSubscriptions(c *gin.Context) {
 		return
 	}
 
+	if err := h.reconcileSubscriptionAccessAt(c.Request.Context(), user, time.Now().UTC()); err != nil {
+		slog.Warn("list subscriptions reconcile failed", "userID", user.ID, "err", err)
+	}
 	subscriptions, err := h.store.ListSubscriptionsByUser(c.Request.Context(), user.ID)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "subscriptions_unavailable", "failed to load subscriptions")
@@ -3272,6 +3275,7 @@ func (h *handler) listSubscriptions(c *gin.Context) {
 		sanitized = append(sanitized, sanitizeSubscription(&subscriptions[i]))
 	}
 
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"subscriptions": sanitized})
 }
 
