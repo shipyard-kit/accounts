@@ -317,6 +317,15 @@ Stripe 相关服务端能力现在由 `accounts.svc.plus` 承担，包括：
 > 
 > 如果确需修改流水线名称，必须由管理员在 `platform-ops-toolkit` 仓的 `docs/tasks/vault_service_repo_roles.sh` 中更新白名单，并重新对 Vault 服务端执行该脚本。
 
+## TODO（Apple IAP 1.2.0 后端计费计划）
+
+详见 [`docs/tasks/2026-12-05-apple-iap-billing-plan.md`](docs/tasks/2026-12-05-apple-iap-billing-plan.md)（当前仅规划归档，待 M1 前置确认后启动实施）：
+
+- [ ] **前置准备（M1）**：确认 App Store Connect Paid Applications 协议生效；确定 3 个 SKU（`PLUS-MONTHLY-2026` / `PRO-MONTHLY-V2` / `PRO-YEARLY-V2`）的 `apple_product_id`；将 `.p8` 等凭据写入 Vault `kv/prod/payments/apple-iap` 并经 `gitops` ESO 注入；确认 Cloudflare WAF 放行 `POST /api/billing/apple/notifications`
+- [ ] **Schema 与 PG17 兼容**：同步更新 `sql/migrations/`、`sql/init/accounts-native.sql`、`sql/compat/target-scope-upgrade.sql` 与 `internal/migrate/target_scope_upgrade_postgres_test.go`（`billing_plans.apple_product_id`、`apple_iap_notifications`、`subscriptions` 防串号唯一索引）
+- [ ] **核心服务与接口（M2）**：实现 `internal/appleiap`（Apple Root CA - G3 `x5c` JWS 验签、Production/Sandbox 双环境隔离打标、`price / 10` 换算、Server API 查单）、`POST /api/billing/apple/verify` 与 `POST /api/billing/apple/notifications`
+- [ ] **存量兼容与 5.1.1(v) 联动**：在 `api/api.go` / `api/billing_refund_*.go` / `api/account_deletion.go` 中处理 Stripe 互斥、`provider == "apple"` 取消指引以及账号注销活跃订阅提示
+- [ ] **验证与灰度上线**：补齐 Go 单测、本地 PostgreSQL 17 预检、经 GitOps PR + Flagger 渐进发布，并用 Apple `Request a Test Notification` 验证双向 Webhook 连通
 ### XConnect review access
 
 Set `XCONNECT_REVIEW_ACCOUNT_UUID_SHA256` on all Accounts replicas to the 64 lowercase hex digits of SHA-256 over the raw Accounts UUID string of `review@svc.plus` (no newline or normalization). Keep the UUID out of GitOps and logs. There is no plaintext fallback. Admins grant or revoke access by adding or removing `Review` through the existing user groups editor (preserve other groups), and can optionally bound the active UTC review time window via `PUT /api/auth/admin/users/{userId}/subscription-validity` (`validFrom` / `validUntil`). Only the active, verified, unarchived pinned account with the `Review` group inside its configured window qualifies. The public node ID and entry host must both be `us-xconnect-01.svc.plus`. Active review access keeps `review@svc.plus` whitelisted without traffic limits, arrears, suspension, or expiry downgrade on that public node; removing `Review` or closing the time window fails closed immediately (even with Beta, User, segment:whitelist:free or node email allowances). Existing billing history and stored group assignments are preserved. Rotation requires the UUID pin and verified review email even when the group is absent or outside the window.

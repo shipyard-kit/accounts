@@ -8,8 +8,14 @@ This `docs/` directory now has a bilingual canonical layer for the current repos
 
 - Coverage checklist / 覆盖检查矩阵: `docs/DOC_COVERAGE.md`
 - GitHub OAuth setup / GitHub 登录配置: `docs/OAUTH_GITHUB_SETUP.md`
+- Tasks & roadmap / 任务归档与规划: `docs/tasks/README.md`
+- Apple IAP 1.2.0 plan / Apple IAP 后端规划: `docs/tasks/2026-12-05-apple-iap-billing-plan.md`
 - English index / 英文入口: `docs/en/README.md`
 - 中文入口 / Chinese index: `docs/zh/README.md`
+
+## Active TODO / 进行中规划
+
+- [ ] **Apple IAP 1.2.0 后端计费（M2，待启动）**：见 `docs/tasks/2026-12-05-apple-iap-billing-plan.md`（Schema 迁移、JWS 验签、`/api/billing/apple/verify`、Server Notifications V2 Webhook、PG17 预检与 TestFlight 联调）
 
 ## Canonical Bilingual Pages / 双语规范页
 
