@@ -584,6 +584,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 
 	// OAuth2 routes
 	authGroup.GET("/oauth/login/:provider", h.oauthLogin)
+	authGroup.GET("/oauth/mobile/:provider", h.mobileOAuthLogin)
 	authGroup.GET("/oauth/callback/:provider", h.oauthCallback)
 	authGroup.POST("/oauth/callback/:provider", h.oauthCallback)
 	authGroup.POST("/oauth/apple/native", h.appleNativeLogin)
@@ -2031,7 +2032,7 @@ func (h *handler) exchangeToken(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "session_user_lookup_failed", "failed to load session user")
 		return
 	}
-	if !user.Active {
+	if !user.Active || user.ArchivedAt != nil {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
