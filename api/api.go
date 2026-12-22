@@ -744,6 +744,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.GET("/admin/billing/reconciliation", h.adminBillingReconciliation)
 	authProtected.GET("/admin/billing/accounts", h.listUsers)
 	authProtected.GET("/admin/billing/accounts/:accountUUID", h.adminGetBillingAccount)
+	authProtected.POST("/admin/billing/accounts/:accountUUID/reconcile-subscriptions", h.adminReconcileAccountSubscriptions)
 	authProtected.POST("/admin/billing/accounts/:accountUUID/plan", h.adminAssignPlan)
 	authProtected.PUT("/admin/users/:userId/plan-group", h.adminAssignPlanGroup)
 	authProtected.PUT("/admin/users/plan-groups/batch", h.adminAssignPlanGroupsBatch)
@@ -3538,6 +3539,43 @@ func sanitizeUser(user *store.User, challenge *mfaChallenge) gin.H {
 	}
 }
 
+func parseAppleEnvironment(sub *store.Subscription) string {
+	if sub == nil {
+		return ""
+	}
+	if env := strings.TrimSpace(subscriptionMetaString(sub.Meta, "environment")); env != "" {
+		switch strings.ToLower(env) {
+		case "production":
+			return "Production"
+		case "sandbox":
+			return "Sandbox"
+		default:
+			return env
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(sub.Provider), "apple") && strings.HasPrefix(sub.ExternalID, "apple:") {
+		parts := strings.SplitN(sub.ExternalID, ":", 3)
+		if len(parts) >= 2 {
+			switch strings.ToLower(strings.TrimSpace(parts[1])) {
+			case "production":
+				return "Production"
+			case "sandbox":
+				return "Sandbox"
+			}
+		}
+	}
+	return ""
+}
+
+func isAppStoreProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "apple", "google_play", "google":
+		return true
+	default:
+		return false
+	}
+}
+
 func sanitizeSubscription(sub *store.Subscription) gin.H {
 	if sub == nil {
 		return gin.H{}
@@ -3561,6 +3599,21 @@ func sanitizeSubscription(sub *store.Subscription) gin.H {
 		"meta":          meta,
 		"createdAt":     sub.CreatedAt.UTC(),
 		"updatedAt":     sub.UpdatedAt.UTC(),
+	}
+
+	if start := subscriptionMetaString(sub.Meta, "purchaseDate"); start != "" {
+		payload["currentPeriodStart"] = start
+	} else if start := subscriptionMetaString(sub.Meta, "startsAt"); start != "" {
+		payload["currentPeriodStart"] = start
+	}
+	if end := subscriptionMetaString(sub.Meta, "expiresAt"); end != "" {
+		payload["currentPeriodEnd"] = end
+	}
+	if env := parseAppleEnvironment(sub); env != "" {
+		payload["environment"] = env
+	}
+	if isAppStoreProvider(sub.Provider) {
+		payload["granted"] = sub.Meta["granted"] == true
 	}
 
 	if sub.CancelledAt != nil {
@@ -3760,6 +3813,33 @@ func (h *handler) listUsers(c *gin.Context) {
 		if subKind != "" {
 			payload["subscriptionKind"] = subKind
 		}
+		if subs, subErr := h.store.ListSubscriptionsByUser(c.Request.Context(), u.ID); subErr == nil && len(subs) > 0 {
+			if summary := h.summarizeAdminChannelSubscription(c.Request.Context(), subs, plansByID, time.Now().UTC()); summary != nil {
+				if summary.active {
+					payload["subscriptionActive"] = true
+					if summary.kind != "" {
+						payload["subscriptionKind"] = summary.kind
+					}
+				}
+				payload["subscriptionProvider"] = summary.provider
+				if summary.planID != "" {
+					payload["subscriptionPlanId"] = summary.planID
+				}
+				payload["subscriptionStatus"] = summary.status
+				if !summary.startsAt.IsZero() {
+					payload["subscriptionStartsAt"] = summary.startsAt.UTC().Format(time.RFC3339)
+				}
+				if !summary.expiresAt.IsZero() {
+					payload["subscriptionExpiresAt"] = summary.expiresAt.UTC().Format(time.RFC3339)
+				}
+				if summary.environment != "" {
+					payload["subscriptionEnvironment"] = summary.environment
+				}
+				if isAppStoreProvider(summary.provider) {
+					payload["subscriptionGranted"] = summary.granted
+				}
+			}
+		}
 		sanitized = append(sanitized, payload)
 	}
 
@@ -3799,6 +3879,110 @@ func inferSubscriptionKind(sub store.Subscription, plansByID map[string]store.Bi
 	return normalizeSubscriptionKind(sub.Kind)
 }
 
+type adminChannelSubscriptionSummary struct {
+	active      bool
+	provider    string
+	planID      string
+	kind        string
+	status      string
+	startsAt    time.Time
+	expiresAt   time.Time
+	environment string
+	granted     bool
+	tierRank    int
+	updatedAt   time.Time
+}
+
+func (h *handler) summarizeAdminChannelSubscription(
+	ctx context.Context,
+	subs []store.Subscription,
+	plansByID map[string]store.BillingPlan,
+	now time.Time,
+) *adminChannelSubscriptionSummary {
+	var bestActive *adminChannelSubscriptionSummary
+	var latest *adminChannelSubscriptionSummary
+	for i := range subs {
+		sub := &subs[i]
+		provider := strings.ToLower(strings.TrimSpace(sub.Provider))
+		if provider != "apple" && provider != "google_play" && provider != "google" &&
+			!(provider == "stripe" && strings.EqualFold(strings.TrimSpace(sub.Kind), "subscription")) {
+			continue
+		}
+		var start, end time.Time
+		var active bool
+		rawStatus := strings.ToLower(strings.TrimSpace(sub.Status))
+		effectiveStatus := rawStatus
+		switch provider {
+		case "apple":
+			start = subscriptionMetaTime(sub.Meta, "purchaseDate")
+			end = subscriptionMetaTime(sub.Meta, "expiresAt")
+			active = appleActive(sub, now)
+			if !active && rawStatus == "active" && !end.IsZero() && !now.Before(end) {
+				effectiveStatus = "expired"
+			}
+		case "google_play", "google":
+			start = subscriptionMetaTime(sub.Meta, "purchaseDate")
+			if start.IsZero() {
+				start = subscriptionMetaTime(sub.Meta, "startsAt")
+			}
+			end = subscriptionMetaTime(sub.Meta, "expiresAt")
+			active = rawStatus == "active" && (end.IsZero() || now.Before(end))
+			if !active && rawStatus == "active" && !end.IsZero() && !now.Before(end) {
+				effectiveStatus = "expired"
+			}
+		case "stripe":
+			start = subscriptionMetaTime(sub.Meta, "startsAt")
+			if periodEnd, err := h.subscriptionEffectivePeriodEnd(ctx, sub); err == nil {
+				end = periodEnd
+			} else {
+				end = subscriptionMetaTime(sub.Meta, "expiresAt")
+			}
+			if rawStatus == "active" || rawStatus == "trialing" || rawStatus == "canceling" {
+				active = end.IsZero() || now.Before(end)
+				if !active && !end.IsZero() && !now.Before(end) {
+					effectiveStatus = "expired"
+				}
+			}
+		}
+		if active {
+			effectiveStatus = "active"
+		}
+		var tier int
+		if plan, ok := plansByID[sub.PlanID]; ok {
+			p := plan
+			tier = planTierRank(&p)
+		}
+		candidate := &adminChannelSubscriptionSummary{
+			active:      active,
+			provider:    provider,
+			planID:      sub.PlanID,
+			kind:        inferSubscriptionKind(*sub, plansByID),
+			status:      effectiveStatus,
+			startsAt:    start,
+			expiresAt:   end,
+			environment: parseAppleEnvironment(sub),
+			granted:     sub.Meta["granted"] == true,
+			tierRank:    tier,
+			updatedAt:   sub.UpdatedAt,
+		}
+		if active {
+			if bestActive == nil ||
+				(candidate.granted && !bestActive.granted) ||
+				(candidate.granted == bestActive.granted && candidate.tierRank > bestActive.tierRank) ||
+				(candidate.granted == bestActive.granted && candidate.tierRank == bestActive.tierRank && candidate.expiresAt.After(bestActive.expiresAt)) {
+				bestActive = candidate
+			}
+		}
+		if latest == nil || candidate.updatedAt.After(latest.updatedAt) {
+			latest = candidate
+		}
+	}
+	if bestActive != nil {
+		return bestActive
+	}
+	return latest
+}
+
 // resolveUserSubscriptionSummary mirrors metricsAdapter.FetchSubscriptionStates
 // so /api/auth/admin/users matches /api/auth/admin/users/metrics overview counts.
 func (h *handler) resolveUserSubscriptionSummary(
@@ -3812,10 +3996,8 @@ func (h *handler) resolveUserSubscriptionSummary(
 		return false, ""
 	}
 	if subs, err := h.store.ListSubscriptionsByUser(ctx, user.ID); err == nil {
-		for _, sub := range subs {
-			if strings.EqualFold(strings.TrimSpace(sub.Status), "active") {
-				return true, inferSubscriptionKind(sub, plansByID)
-			}
+		if summary := h.summarizeAdminChannelSubscription(ctx, subs, plansByID, time.Now().UTC()); summary != nil && summary.active {
+			return true, summary.kind
 		}
 	}
 	if !hasRecord || record == nil {

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -315,5 +317,219 @@ func TestOpsAuditListFiltersByTarget(t *testing.T) {
 	}
 	if payload.Entries[0].Details["reason"] != "second" {
 		t.Fatalf("wrong entry returned: %v", payload.Entries[0].Details)
+	}
+}
+
+func TestOpsAppIAPAuditLedgerReconciliationAndUsers(t *testing.T) {
+	router, st, token, target := opsHarness(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := st.UpsertBillingPlan(ctx, &store.BillingPlan{
+		PlanID:             "PLUS",
+		PackageName:        "plus",
+		IncludedQuotaBytes: 30 << 30,
+		Active:             true,
+		PriceUnit:          "month",
+		PriceAmount:        2000,
+		PriceCurrency:      "CNY",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertBillingPlan(ctx, &store.BillingPlan{
+		PlanID:              "PRO-MONTHLY-V2",
+		PackageName:         "pro",
+		IncludedQuotaBytes:  60 << 30,
+		HighSpeedQuotaBytes: 30 << 30,
+		Active:              true,
+		PriceUnit:           "month",
+		PriceAmount:         5900,
+		PriceCurrency:       "CNY",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an older expired Stripe subscription + active ungranted Sandbox Apple IAP
+	// + paused quota state (matching the live prod issue).
+	pStart := now.Add(-10 * 24 * time.Hour)
+	pEnd := now.Add(10 * 24 * time.Hour)
+	if err := st.UpsertAccountBillingProfile(ctx, &store.AccountBillingProfile{
+		AccountUUID:        target.ID,
+		PackageName:        "plus",
+		IncludedQuotaBytes: 30 << 30,
+		PricingRuleVersion: "plan:PLUS",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{
+		AccountUUID:            target.ID,
+		RemainingIncludedQuota: 0,
+		ThrottleState:          "normal",
+		SuspendState:           "active",
+		ProxyAccessState:       "paused",
+		PeriodStart:            &pStart,
+		PeriodEnd:              &pEnd,
+		EffectiveAt:            now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertSubscription(ctx, &store.Subscription{
+		UserID:     target.ID,
+		Provider:   "stripe",
+		Kind:       "subscription",
+		PlanID:     "PRO-MONTHLY-V2",
+		ExternalID: "sub_expired_1",
+		Status:     "active",
+		Meta: map[string]any{
+			"startsAt":  now.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano),
+			"expiresAt": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	appleStart := now.Add(-time.Hour)
+	appleEnd := now.Add(23 * time.Hour)
+	if err := st.UpsertSubscription(ctx, &store.Subscription{
+		UserID:     target.ID,
+		Provider:   "apple",
+		Kind:       "subscription",
+		PlanID:     "PRO-MONTHLY-V2",
+		ExternalID: "apple:Sandbox:orig-audit-1",
+		Status:     "active",
+		Meta: map[string]any{
+			"transactionId": "tx-audit-1",
+			"productId":     "plus.svc.xconnect.pro.monthly",
+			"purchaseDate":  appleStart.Format(time.RFC3339Nano),
+			"expiresAt":     appleEnd.Format(time.RFC3339Nano),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Ledger flags the ungranted active App subscription before reconcile.
+	ledgerBefore := opsGet(t, router, token, "/api/auth/admin/billing/ledger")
+	if ledgerBefore.Code != http.StatusOK {
+		t.Fatalf("ledger before status=%d body=%s", ledgerBefore.Code, ledgerBefore.Body.String())
+	}
+	if cc := ledgerBefore.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control=no-store on ledger, got %q", cc)
+	}
+	var beforeBody struct {
+		Items            []map[string]any `json:"items"`
+		PendingApprovals []map[string]any `json:"pendingApprovals"`
+		AppSubscriptions []map[string]any `json:"appSubscriptions"`
+	}
+	if err := json.Unmarshal(ledgerBefore.Body.Bytes(), &beforeBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(beforeBody.AppSubscriptions) != 1 ||
+		beforeBody.AppSubscriptions[0]["auditStatus"] != "exception_ungranted" ||
+		beforeBody.AppSubscriptions[0]["environment"] != "Sandbox" ||
+		beforeBody.AppSubscriptions[0]["provider"] != "apple" {
+		t.Fatalf("expected exception_ungranted sandbox apple sub, got %+v", beforeBody.AppSubscriptions)
+	}
+	if len(beforeBody.Items) != 1 || beforeBody.Items[0]["exceptionType"] != "App 订阅未放行" || len(beforeBody.PendingApprovals) != 1 {
+		t.Fatalf("expected ledger exception and pending approval, got items=%+v approvals=%+v", beforeBody.Items, beforeBody.PendingApprovals)
+	}
+
+	// 2. Reconciliation exposes APP-APPLE-SANDBOX without polluting hk/us filters.
+	recAll := opsGet(t, router, token, "/api/auth/admin/billing/reconciliation")
+	if recAll.Code != http.StatusOK || !strings.Contains(recAll.Body.String(), `"APP-APPLE-SANDBOX"`) {
+		t.Fatalf("expected APP-APPLE-SANDBOX in reconciliation all, got %d %s", recAll.Code, recAll.Body.String())
+	}
+	recHK := opsGet(t, router, token, "/api/auth/admin/billing/reconciliation?stripeProfile=hk")
+	if recHK.Code != http.StatusOK || strings.Contains(recHK.Body.String(), `"APP-APPLE-SANDBOX"`) {
+		t.Fatalf("expected hk reconciliation free of App Sandbox, got %d %s", recHK.Code, recHK.Body.String())
+	}
+	recApp := opsGet(t, router, token, "/api/auth/admin/billing/reconciliation?stripeProfile=app")
+	if recApp.Code != http.StatusOK || !strings.Contains(recApp.Body.String(), `"APP-APPLE-SANDBOX"`) {
+		t.Fatalf("expected app filter to include Apple Sandbox, got %d %s", recApp.Code, recApp.Body.String())
+	}
+
+	// Also verify a Production Apple IAP with verified price lands in APP-APPLE-IAP.
+	if err := st.UpsertSubscription(ctx, &store.Subscription{
+		UserID:     target.ID,
+		Provider:   "apple",
+		Kind:       "subscription",
+		PlanID:     "PLUS",
+		ExternalID: "apple:Production:orig-prod-1",
+		Status:     "active",
+		Meta: map[string]any{
+			"transactionId": "tx-prod-1",
+			"productId":     "plus.svc.xconnect.plusgo.monthly",
+			"environment":   "Production",
+			"purchaseDate":  appleStart.Format(time.RFC3339Nano),
+			"expiresAt":     appleEnd.Format(time.RFC3339Nano),
+			"amountMinor":   int64(299),
+			"currency":      "USD",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recProd := opsGet(t, router, token, "/api/auth/admin/billing/reconciliation?stripeProfile=apple")
+	if recProd.Code != http.StatusOK || !strings.Contains(recProd.Body.String(), `"APP-APPLE-IAP"`) || strings.Contains(recProd.Body.String(), `"APP-APPLE-SANDBOX"`) {
+		t.Fatalf("expected apple filter to contain only APP-APPLE-IAP, got %d %s", recProd.Code, recProd.Body.String())
+	}
+
+	// 3. One-click reconcile clears the exception and grants active entitlements.
+	reconcileRec := opsPost(t, router, token, "/api/auth/admin/billing/accounts/"+target.ID+"/reconcile-subscriptions", map[string]any{})
+	if reconcileRec.Code != http.StatusOK {
+		t.Fatalf("reconcile endpoint status=%d body=%s", reconcileRec.Code, reconcileRec.Body.String())
+	}
+	if cc := reconcileRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control=no-store on reconcile, got %q", cc)
+	}
+	ledgerAfter := opsGet(t, router, token, "/api/auth/admin/billing/ledger")
+	var afterBody struct {
+		Items            []map[string]any `json:"items"`
+		PendingApprovals []map[string]any `json:"pendingApprovals"`
+		AppSubscriptions []map[string]any `json:"appSubscriptions"`
+	}
+	if err := json.Unmarshal(ledgerAfter.Body.Bytes(), &afterBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(afterBody.Items) != 0 || len(afterBody.PendingApprovals) != 0 {
+		t.Fatalf("expected ledger exceptions cleared after reconcile, got items=%+v approvals=%+v", afterBody.Items, afterBody.PendingApprovals)
+	}
+
+	// 4. listUsers surfaces active Apple subscription metadata over expired Stripe.
+	usersRec := opsGet(t, router, token, "/api/auth/admin/billing/accounts")
+	if usersRec.Code != http.StatusOK {
+		t.Fatalf("listUsers status=%d body=%s", usersRec.Code, usersRec.Body.String())
+	}
+	var users []map[string]any
+	if err := json.Unmarshal(usersRec.Body.Bytes(), &users); err != nil {
+		t.Fatal(err)
+	}
+	var found map[string]any
+	for _, u := range users {
+		if u["id"] == target.ID {
+			found = u
+			break
+		}
+	}
+	if found == nil ||
+		found["subscriptionActive"] != true ||
+		found["subscriptionProvider"] != "apple" ||
+		found["subscriptionPlanId"] != "PRO-MONTHLY-V2" ||
+		found["subscriptionEnvironment"] != "Sandbox" ||
+		found["subscriptionGranted"] != true ||
+		found["subscriptionExpiresAt"] == nil {
+		t.Fatalf("unexpected listUsers subscription summary: %+v", found)
+	}
+
+	// 5. adminGetBillingAccount exposes granted, environment, and currentPeriodEnd with active sub first.
+	detailRec := opsGet(t, router, token, "/api/auth/admin/billing/accounts/"+target.ID)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("adminGetBillingAccount status=%d body=%s", detailRec.Code, detailRec.Body.String())
+	}
+	var detail struct {
+		Subscriptions []map[string]any `json:"subscriptions"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Subscriptions) < 2 || detail.Subscriptions[0]["provider"] != "apple" || detail.Subscriptions[0]["currentPeriodEnd"] == nil || detail.Subscriptions[0]["environment"] == "" {
+		t.Fatalf("expected active apple sub first with period & env, got %+v", detail.Subscriptions)
 	}
 }

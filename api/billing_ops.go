@@ -140,13 +140,122 @@ func (h *handler) adminBillingLedger(c *gin.Context) {
 		return
 	}
 
-	today := time.Now().UTC().Truncate(24 * time.Hour)
+	now := time.Now().UTC()
+	today := now.Truncate(24 * time.Hour)
 	collected, credited, refunded, chargedOut := 0.0, 0.0, 0.0, 0.0
 	items := make([]gin.H, 0)
 	pendingApprovals := make([]gin.H, 0)
+	appSubscriptions := make([]gin.H, 0)
 	for _, user := range users {
-		if state, stateErr := h.store.GetAccountQuotaState(ctx, user.ID); stateErr == nil && state != nil && (state.Arrears || state.SuspendState == "suspended") {
-			pendingApprovals = append(pendingApprovals, gin.H{"title": "账号账务状态需复核", "target": user.Email, "requestedBy": "billing", "createdAt": state.UpdatedAt})
+		state, stateErr := h.store.GetAccountQuotaState(ctx, user.ID)
+		proxyState := "unknown"
+		if stateErr == nil && state != nil {
+			if strings.TrimSpace(state.ProxyAccessState) != "" {
+				proxyState = strings.ToLower(strings.TrimSpace(state.ProxyAccessState))
+			}
+			if state.Arrears || state.SuspendState == "suspended" {
+				pendingApprovals = append(pendingApprovals, gin.H{"title": "账号账务状态需复核", "target": user.Email, "requestedBy": "billing", "createdAt": state.UpdatedAt})
+			}
+		}
+		subs, subErr := h.store.ListSubscriptionsByUser(ctx, user.ID)
+		if subErr != nil {
+			respondError(c, http.StatusInternalServerError, "subscriptions_unavailable", "failed to load subscriptions")
+			return
+		}
+		userHasGrantedActive := false
+		for i := range subs {
+			s := &subs[i]
+			if strings.EqualFold(s.Provider, "apple") && appleActive(s, now) && s.Meta["granted"] == true {
+				userHasGrantedActive = true
+				break
+			}
+			if strings.EqualFold(s.Provider, "stripe") && strings.EqualFold(s.Kind, "subscription") {
+				st := strings.ToLower(strings.TrimSpace(s.Status))
+				end := subscriptionMetaTime(s.Meta, "expiresAt")
+				if (st == "active" || st == "trialing" || st == "canceling") && (end.IsZero() || now.Before(end)) {
+					userHasGrantedActive = true
+					break
+				}
+			}
+		}
+		for i := range subs {
+			sub := &subs[i]
+			if !isAppStoreProvider(sub.Provider) {
+				continue
+			}
+			env := parseAppleEnvironment(sub)
+			expiresAt := subscriptionMetaTime(sub.Meta, "expiresAt")
+			purchaseDate := subscriptionMetaTime(sub.Meta, "purchaseDate")
+			if purchaseDate.IsZero() {
+				purchaseDate = subscriptionMetaTime(sub.Meta, "startsAt")
+			}
+			isActive := false
+			if strings.EqualFold(sub.Provider, "apple") {
+				isActive = appleActive(sub, now)
+			} else {
+				isActive = strings.EqualFold(strings.TrimSpace(sub.Status), "active") && (expiresAt.IsZero() || now.Before(expiresAt))
+			}
+			granted := sub.Meta["granted"] == true
+			auditStatus := strings.ToLower(strings.TrimSpace(sub.Status))
+			switch {
+			case isActive && (proxyState == "paused" || (!granted && !userHasGrantedActive)):
+				auditStatus = "exception_ungranted"
+			case isActive && !granted && userHasGrantedActive:
+				auditStatus = "superseded"
+			case isActive && strings.EqualFold(env, "Sandbox"):
+				auditStatus = "sandbox_active"
+			case isActive:
+				auditStatus = "active"
+			case !expiresAt.IsZero() && !now.Before(expiresAt) && auditStatus == "active":
+				auditStatus = "expired"
+			}
+			entry := gin.H{
+				"subscriptionId":   sub.ID,
+				"accountId":        user.ID,
+				"accountEmail":     user.Email,
+				"provider":         strings.ToLower(strings.TrimSpace(sub.Provider)),
+				"environment":      env,
+				"planId":           sub.PlanID,
+				"productId":        subscriptionMetaString(sub.Meta, "productId"),
+				"transactionId":    subscriptionMetaString(sub.Meta, "transactionId"),
+				"externalId":       sub.ExternalID,
+				"status":           sub.Status,
+				"granted":          granted,
+				"proxyAccessState": proxyState,
+				"auditStatus":      auditStatus,
+				"updatedAt":        sub.UpdatedAt.UTC(),
+			}
+			if !purchaseDate.IsZero() {
+				entry["purchaseDate"] = purchaseDate.UTC().Format(time.RFC3339)
+			}
+			if !expiresAt.IsZero() {
+				entry["expiresAt"] = expiresAt.UTC().Format(time.RFC3339)
+			}
+			if amt, ok := subscriptionMetaInt64(sub.Meta, "amountMinor"); ok {
+				entry["amountMinor"] = amt
+			}
+			if ccy := subscriptionMetaString(sub.Meta, "currency"); ccy != "" {
+				entry["currency"] = ccy
+			}
+			appSubscriptions = append(appSubscriptions, entry)
+			if auditStatus == "exception_ungranted" {
+				items = append(items, gin.H{
+					"paymentReference": sub.ExternalID,
+					"accountId":        user.ID,
+					"accountEmail":     user.Email,
+					"provider":         strings.ToLower(strings.TrimSpace(sub.Provider)),
+					"exceptionType":    "App 订阅未放行",
+					"ledgerStatus":     "权益未同步",
+					"processingStatus": "pending",
+					"updatedAt":        sub.UpdatedAt.UTC(),
+				})
+				pendingApprovals = append(pendingApprovals, gin.H{
+					"title":       "App 内置订阅待复核",
+					"target":      user.Email,
+					"requestedBy": strings.ToLower(strings.TrimSpace(sub.Provider)),
+					"createdAt":   sub.UpdatedAt.UTC(),
+				})
+			}
 		}
 		ledger, ledgerErr := h.store.ListBillingLedgerByAccount(ctx, user.ID, 100)
 		if ledgerErr != nil {
@@ -165,19 +274,40 @@ func (h *handler) adminBillingLedger(c *gin.Context) {
 				}
 			}
 			if entry.BalanceAfter < 0 {
-				items = append(items, gin.H{"paymentReference": entry.ID, "accountEmail": user.Email, "exceptionType": "余额为负", "amount": entry.AmountDelta, "ledgerStatus": "待处理", "processingStatus": "pending", "updatedAt": entry.CreatedAt})
+				items = append(items, gin.H{"paymentReference": entry.ID, "accountId": user.ID, "accountEmail": user.Email, "exceptionType": "余额为负", "amount": entry.AmountDelta, "ledgerStatus": "待处理", "processingStatus": "pending", "updatedAt": entry.CreatedAt})
 			}
 		}
 	}
 	sort.Slice(items, func(i, j int) bool {
 		return items[i]["updatedAt"].(time.Time).After(items[j]["updatedAt"].(time.Time))
 	})
+	sort.Slice(appSubscriptions, func(i, j int) bool {
+		return appSubscriptions[i]["updatedAt"].(time.Time).After(appSubscriptions[j]["updatedAt"].(time.Time))
+	})
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"items":            items,
+		"appSubscriptions": appSubscriptions,
 		"cashflow":         gin.H{"collected": collected, "credited": credited, "refunded": refunded, "chargedOut": chargedOut, "unposted": 0, "reconciliationRate": 100},
 		"pendingApprovals": pendingApprovals,
-		"updatedAt":        time.Now().UTC(),
+		"updatedAt":        now,
 	})
+}
+
+func subscriptionMetaInt64(meta map[string]any, key string) (int64, bool) {
+	if meta == nil {
+		return 0, false
+	}
+	switch v := meta[key].(type) {
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case float64:
+		return int64(v), true
+	default:
+		return 0, false
+	}
 }
 
 func maxFloat(a, b float64) float64 {
@@ -236,6 +366,10 @@ func (h *handler) adminGetBillingAccount(c *gin.Context) {
 		return
 	}
 
+	// Reconcile pending App/Stripe entitlements when inspecting an account in
+	// /panel/management or /panel/ops/accounts so ops sees fresh facts.
+	_ = h.ensureExpiredSubscriptionDowngrade(ctx, user)
+
 	// The billing rows are all optional: an account that has never been
 	// through entitlement sync legitimately has none of them, and that is
 	// exactly the case operators need to see and fix.
@@ -263,6 +397,22 @@ func (h *handler) adminGetBillingAccount(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "subscriptions_unavailable", "failed to load subscriptions")
 		return
 	}
+	sort.SliceStable(subscriptions, func(i, j int) bool {
+		now := time.Now().UTC()
+		activeSub := func(s *store.Subscription) bool {
+			if strings.EqualFold(s.Provider, "apple") {
+				return appleActive(s, now)
+			}
+			end := subscriptionMetaTime(s.Meta, "expiresAt")
+			st := strings.ToLower(strings.TrimSpace(s.Status))
+			return (st == "active" || st == "trialing" || st == "canceling") && (end.IsZero() || now.Before(end))
+		}
+		ai, aj := activeSub(&subscriptions[i]), activeSub(&subscriptions[j])
+		if ai != aj {
+			return ai
+		}
+		return subscriptions[i].UpdatedAt.After(subscriptions[j].UpdatedAt)
+	})
 	sanitizedSubs := make([]gin.H, 0, len(subscriptions))
 	for i := range subscriptions {
 		sanitizedSubs = append(sanitizedSubs, sanitizeSubscription(&subscriptions[i]))
@@ -284,6 +434,74 @@ func (h *handler) adminGetBillingAccount(c *gin.Context) {
 		"subscriptions":       sanitizedSubs,
 		"subscriptionRecord":  record,
 		"ledger":              ledger,
+	})
+}
+
+// adminReconcileAccountSubscriptions forces subscription entitlement
+// reconciliation and invalidates agent user caches for one account.
+func (h *handler) adminReconcileAccountSubscriptions(c *gin.Context) {
+	actor, ok := h.requireAdminPermission(c, permissionAdminUsersResume)
+	if !ok {
+		return
+	}
+	accountUUID := strings.TrimSpace(c.Param("accountUUID"))
+	if accountUUID == "" {
+		respondError(c, http.StatusBadRequest, "account_uuid_required", "account uuid is required")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "ops_ledger_subscription_reconcile"
+	}
+
+	ctx := c.Request.Context()
+	user, err := h.store.GetUserByID(ctx, accountUUID)
+	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			respondError(c, http.StatusNotFound, "user_not_found", "user not found")
+			return
+		}
+		respondError(c, http.StatusInternalServerError, "user_lookup_failed", "failed to load user")
+		return
+	}
+
+	if err := h.reconcileSubscriptionAccessAt(ctx, user, time.Now().UTC()); err != nil {
+		respondError(c, http.StatusInternalServerError, "reconcile_failed", "failed to reconcile subscriptions")
+		return
+	}
+	h.invalidateAgentUsersCache()
+
+	profile, _ := h.store.GetAccountBillingProfile(ctx, accountUUID)
+	quota, _ := h.store.GetAccountQuotaState(ctx, accountUUID)
+	subs, err := h.store.ListSubscriptionsByUser(ctx, accountUUID)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "subscriptions_unavailable", "failed to load subscriptions")
+		return
+	}
+	sanitizedSubs := make([]gin.H, 0, len(subs))
+	for i := range subs {
+		sanitizedSubs = append(sanitizedSubs, sanitizeSubscription(&subs[i]))
+	}
+	after := map[string]any{"subscription_count": len(subs)}
+	if quota != nil {
+		after["proxy_access_state"] = quota.ProxyAccessState
+	}
+	if profile != nil {
+		after["pricing_rule_version"] = profile.PricingRuleVersion
+	}
+	_ = h.recordAudit(ctx, actor.ID, store.AuditActionEntitlementGrant, auditDetails(user.ID, reason, map[string]any{}, after))
+
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"ok":             true,
+		"accountUuid":    user.ID,
+		"billingProfile": profile,
+		"quotaState":     quota,
+		"subscriptions":  sanitizedSubs,
 	})
 }
 
