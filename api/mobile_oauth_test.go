@@ -625,7 +625,8 @@ func TestCrossProviderIdentityAndEntitlementConsistency(t *testing.T) {
 		t.Fatalf("unexpected unified quota state: %+v err=%v", quota, err)
 	}
 
-	// Unverified account is blocked from both Apple IAP and Stripe checkout.
+	// Unverified account can use Apple In-App Purchase endpoints without extra
+	// email verification, while Web Stripe checkout remains strictly gated.
 	unverified := &store.User{
 		Name:          "unv-buyer",
 		Email:         "unv-buyer@example.invalid",
@@ -643,23 +644,38 @@ func TestCrossProviderIdentityAndEntitlementConsistency(t *testing.T) {
 	if err := st.CreateSession(ctx, unvSess, unverified.ID, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		method, path, body string
-	}{
-		{http.MethodGet, "/api/account/apple/catalog", ""},
-		{http.MethodPost, "/api/account/apple/sync", `{"signedTransactionInfo":"dummy"}`},
-		{http.MethodPost, "/api/auth/stripe/checkout", `{}`},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-		req.Header.Set("Authorization", "Bearer "+unvSess)
-		if tc.body != "" {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "email_not_verified") {
-			t.Fatalf("%s %s: expected 403 email_not_verified, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
-		}
+
+	catReq := httptest.NewRequest(http.MethodGet, "/api/account/apple/catalog", nil)
+	catReq.Header.Set("Authorization", "Bearer "+unvSess)
+	catRec := httptest.NewRecorder()
+	router.ServeHTTP(catRec, catReq)
+	if catRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/account/apple/catalog: expected 200 OK for unverified user, got %d %s", catRec.Code, catRec.Body.String())
+	}
+	var catResp struct {
+		AppAccountToken string `json:"appAccountToken"`
+		Products        []any  `json:"products"`
+	}
+	if err := json.Unmarshal(catRec.Body.Bytes(), &catResp); err != nil || catResp.AppAccountToken != unverified.ID || len(catResp.Products) != 3 {
+		t.Fatalf("GET /api/account/apple/catalog unexpected response: %s", catRec.Body.String())
+	}
+
+	syncReq := httptest.NewRequest(http.MethodPost, "/api/account/apple/sync", strings.NewReader(`{"signedTransactionInfo":"dummy"}`))
+	syncReq.Header.Set("Authorization", "Bearer "+unvSess)
+	syncReq.Header.Set("Content-Type", "application/json")
+	syncRec := httptest.NewRecorder()
+	router.ServeHTTP(syncRec, syncReq)
+	if syncRec.Code != http.StatusBadRequest || !strings.Contains(syncRec.Body.String(), "invalid_transaction") {
+		t.Fatalf("POST /api/account/apple/sync: expected 400 invalid_transaction for unverified user, got %d %s", syncRec.Code, syncRec.Body.String())
+	}
+
+	stripeReq := httptest.NewRequest(http.MethodPost, "/api/auth/stripe/checkout", strings.NewReader(`{}`))
+	stripeReq.Header.Set("Authorization", "Bearer "+unvSess)
+	stripeReq.Header.Set("Content-Type", "application/json")
+	stripeRec := httptest.NewRecorder()
+	router.ServeHTTP(stripeRec, stripeReq)
+	if stripeRec.Code != http.StatusForbidden || !strings.Contains(stripeRec.Body.String(), "email_not_verified") {
+		t.Fatalf("POST /api/auth/stripe/checkout: expected 403 email_not_verified, got %d %s", stripeRec.Code, stripeRec.Body.String())
 	}
 }
 

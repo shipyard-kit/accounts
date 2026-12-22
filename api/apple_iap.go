@@ -34,9 +34,6 @@ func (h *handler) appleCatalog(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !requireVerifiedEmailForBilling(c, u) {
-		return
-	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(200, gin.H{"appAccountToken": u.ID, "products": appleProducts})
 }
@@ -46,9 +43,6 @@ var errAppleClaim = errors.New("invalid Apple account or product")
 func (h *handler) appleSync(c *gin.Context) {
 	u, ok := h.requireAuthenticatedUser(c)
 	if !ok {
-		return
-	}
-	if !requireVerifiedEmailForBilling(c, u) {
 		return
 	}
 	if h.isReadOnlyAccount(u) {
