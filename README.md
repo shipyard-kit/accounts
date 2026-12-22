@@ -331,3 +331,13 @@ Stripe 相关服务端能力现在由 `accounts.svc.plus` 承担，包括：
 Set `XCONNECT_REVIEW_ACCOUNT_UUID_SHA256` on all Accounts replicas to the 64 lowercase hex digits of SHA-256 over the raw Accounts UUID string of `review@svc.plus` (no newline or normalization). Keep the UUID out of GitOps and logs. There is no plaintext fallback. Admins grant or revoke access by adding or removing `Review` through the existing user groups editor (preserve other groups), and can optionally bound the active UTC review time window via `PUT /api/auth/admin/users/{userId}/subscription-validity` (`validFrom` / `validUntil`). Only the active, verified, unarchived pinned account with the `Review` group inside its configured window qualifies. The public node ID and entry host must both be `us-xconnect-01.svc.plus`. Active review access keeps `review@svc.plus` whitelisted without traffic limits, arrears, suspension, or expiry downgrade on that public node; removing `Review` or closing the time window fails closed immediately (even with Beta, User, segment:whitelist:free or node email allowances). Existing billing history and stored group assignments are preserved. Rotation requires the UUID pin and verified review email even when the group is absent or outside the window.
 
 An administrator can manually POST `/api/auth/admin/users/{userId}/rotate-review-password` with an admin Bearer session over HTTPS before each review. The no-store response contains the new random password once. Transfer it to App Review Information securely. Rotation invalidates Accounts sessions, not previously exported VPN credentials. No scheduled rotation.
+
+## License
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
+- **Primary License**: [Apache-2.0](LICENSE)
+- **Supplemental Addendum**: [NO CLAUDE License (`MITNC-1.0`)](LICENSE-MITNC-1.0) (upstream reference: <https://github.com/the-shop/mitnc>)
+- **SPDX Expression**: `Apache-2.0 AND LicenseRef-MITNC-1.0`
+
+The supplemental `MITNC-1.0` addendum applies to Shipyard original works and modifications only. It is a source-available addendum (not OSI-approved open source); existing upstream and third-party license notices remain intact.
