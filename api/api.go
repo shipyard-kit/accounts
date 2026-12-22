@@ -584,6 +584,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 
 	// OAuth2 routes
 	authGroup.GET("/oauth/login/:provider", h.oauthLogin)
+	authGroup.GET("/oauth/mobile/:provider", h.mobileOAuthLogin)
 	authGroup.GET("/oauth/callback/:provider", h.oauthCallback)
 	authGroup.POST("/oauth/callback/:provider", h.oauthCallback)
 	authGroup.POST("/oauth/apple/native", h.appleNativeLogin)

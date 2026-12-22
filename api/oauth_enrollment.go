@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,7 @@ const (
 )
 
 type oauthIntent struct {
+	MobileState string
 	BrowserHash string
 	Provider    string
 	Frontend    string
@@ -222,9 +224,32 @@ func parseAppleUserName(raw string) string {
 	return strings.Join(parts, " ")
 }
 
+// mobileOAuthLogin uses a fixed return scheme. The browser never receives
+// the verifier. Exchange reuses X-OAuth-Browser-Key (64 lowercase hex chars).
+func (h *handler) mobileOAuthLogin(c *gin.Context) {
+	provider := c.Param("provider")
+	if (provider != "github" && provider != "google") || h.oauthProviders[provider] == nil {
+		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	if c.Query("availability") == "1" {
+		c.JSON(http.StatusOK, gin.H{"mobileOAuth": "S256"})
+		return
+	}
+	state := c.Query("state")
+	challenge := c.Query("code_challenge")
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
+	if !validOAuthToken(state) || len(challenge) != 43 || err != nil || len(raw) != sha256.Size || c.Query("code_challenge_method") != "S256" {
+		respondError(c, http.StatusBadRequest, "invalid_request", "invalid mobile OAuth parameters")
+		return
+	}
+	h.startOAuth(c, oauthIntent{Provider: provider, Frontend: "https://console.svc.plus", MobileState: state, BrowserHash: hex.EncodeToString(raw)})
+}
+
 func (h *handler) oauthLogin(c *gin.Context) {
 	providerName := c.Param("provider")
-	provider, ok := h.oauthProviders[providerName]
+	_, ok := h.oauthProviders[providerName]
 	if !ok {
 		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
 		return
@@ -242,6 +267,12 @@ func (h *handler) oauthLogin(c *gin.Context) {
 		referral = ""
 	}
 	intent := oauthIntent{BrowserHash: oauthBrowserHash(c), Provider: providerName, Frontend: frontend, ReturnTo: oauthReturnPath(c.Query("return_to")), Referral: referral}
+	h.startOAuth(c, intent)
+}
+
+func (h *handler) startOAuth(c *gin.Context, intent oauthIntent) {
+	providerName, frontend := intent.Provider, intent.Frontend
+	provider := h.oauthProviders[providerName]
 	state, err := h.newOAuthRecord(c.Request.Context(), "state", intent, oauthStateTTL, "")
 	if err != nil {
 		respondError(c, http.StatusServiceUnavailable, "oauth_state_unavailable", "could not start OAuth")
@@ -279,7 +310,7 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	}
 	// Portal binds the exchange to its own host-only cookie, including when
 	// the provider calls back on a different Accounts host.
-	if intent.BrowserHash == "" && subtle.ConstantTimeCompare([]byte(cookie), []byte(state)) != 1 {
+	if (intent.MobileState != "" || intent.BrowserHash == "") && subtle.ConstantTimeCompare([]byte(cookie), []byte(state)) != 1 {
 		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 		return
 	}
@@ -406,15 +437,19 @@ func oauthRedirectStatus(c *gin.Context) int {
 }
 
 func redirectOAuth(c *gin.Context, intent oauthIntent, exchange string) {
-	query := url.Values{"exchange_code": {exchange}}
-	if intent.ReturnTo != "" {
-		query.Set("redirect", intent.ReturnTo)
-	}
-	c.Redirect(oauthRedirectStatus(c), intent.Frontend+"/login?"+query.Encode())
+	redirectOAuthResult(c, intent, url.Values{"exchange_code": {exchange}})
 }
 
 func redirectOAuthError(c *gin.Context, intent oauthIntent, errCode string) {
-	query := url.Values{"error": {errCode}}
+	redirectOAuthResult(c, intent, url.Values{"error": {errCode}})
+}
+
+func redirectOAuthResult(c *gin.Context, intent oauthIntent, query url.Values) {
+	if intent.MobileState != "" {
+		query.Set("state", intent.MobileState)
+		c.Redirect(http.StatusSeeOther, "plus.svc.xconnect.auth://oauth/callback?"+query.Encode())
+		return
+	}
 	if intent.ReturnTo != "" {
 		query.Set("redirect", intent.ReturnTo)
 	}
