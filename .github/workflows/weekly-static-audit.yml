@@ -1,0 +1,67 @@
+# Weekly analyze-only static audit caller template for Go service repositories.
+# Copy to `.github/workflows/weekly-static-audit.yml` in the target repo
+# (e.g. `shipyard-kit/accounts`, `shipyard-kit/xconnect-controller`, `shipyard-kit/billing-service`,
+# `shipyard-kit/content-service`).
+#
+# Before enabling:
+# 1. Non-core analyze-only weekly audit workflows track `@main` of `shipyard-kit/.github`.
+# 2. Copy `static-analysis/templates/configs/golangci.yml` -> `.golangci.yml` and
+#    `jscpd.yaml` -> `.jscpd.yaml` (adjust module path in `depguard` rules).
+# 3. For `shipyard-kit/accounts` Phase 3 SQL debt checks, copy `sqlfluff.ini` -> `.sqlfluff`
+#    and `squawk.toml` -> `.squawk.toml`, then set `enable_sqlfluff: true` and
+#    `enable_squawk: true` (scoped to incremental `*.up.sql` only; never rewrite history).
+# 4. History note: `fetch_days: 95` fetches enough git history for 90-day churn ranking
+#    (equivalent to `fetch-depth: 0` or a 95-day shallow clone).
+#    Analyze-only: never modifies source files, migrations, or branches.
+
+name: Weekly Static Audit (Go Service)
+
+on:
+  schedule:
+    # Mondays 02:30 UTC
+    - cron: "30 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      report_week:
+        description: "Optional ISO week override (YYYY-Www)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  # Uncomment ONLY if you set `upsert_issue: true` below:
+  # issues: write
+
+concurrency:
+  group: weekly-static-audit-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    # Non-core analyze-only weekly audit workflow tracks @main of shipyard-kit/.github.
+    uses: shipyard-kit/.github/.github/workflows/reusable-static-audit.yml@main
+    with:
+      stack: go
+      repo_label: ${{ github.repository }}
+      opengrep_rules_ref: main
+      enable_knip: false
+      enable_deadcode: true
+      enable_golangci: true
+      enable_jscpd: true
+      enable_depcruise: false
+      enable_opengrep: true
+      go_version: "1.25.1"
+      # Enable SQL flags in Phase 3 for repos with PostgreSQL migrations (e.g. accounts):
+      #   sqlfluff: report-only debt mode (exclude sql/migrations/tests/ and sql/init/)
+      #   squawk:   incremental *.up.sql only
+      enable_sqlfluff: true
+      enable_squawk: true
+      enable_kubelinter: false
+      enable_flux_local: false
+      enable_db_readonly: false
+      # Fetch ~95 days of git history for 90-day churn hotspot scoring (or use full history).
+      fetch_days: 95
+      upsert_issue: false
+      issue_label: tech-debt-audit
+      report_week: ${{ inputs.report_week || '' }}
