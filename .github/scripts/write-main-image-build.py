@@ -9,11 +9,11 @@ import re
 
 def document(push_log, image_ref, env, checked_out_sha):
     sha = env['GITHUB_SHA']
-    if (env['GITHUB_REPOSITORY'] != 'ai-workspace-services/accounts' or
+    if (env['GITHUB_REPOSITORY'] != 'shipyard-kit/accounts' or
         env['GITHUB_EVENT_NAME'] != 'push' or env['GITHUB_REF'] != 'refs/heads/main' or
         not re.fullmatch(r'[a-f0-9]{40}', sha) or checked_out_sha != sha):
         raise ValueError('only the exact checked-out main push source may publish UAT evidence')
-    if image_ref != 'ghcr.io/ai-workspace-services/accounts:sha-'+sha:
+    if image_ref != 'ghcr.io/shipyard-kit/accounts:sha-'+sha:
         raise ValueError('authoritative build image source differs')
     for name in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'):
         if not re.fullmatch(r'[1-9][0-9]*', env[name]):
@@ -26,7 +26,7 @@ def document(push_log, image_ref, env, checked_out_sha):
     return {'schema':'main-image-build/v1', 'source_repository':env['GITHUB_REPOSITORY'],
             'source_sha':sha, 'event':'push', 'ref':'refs/heads/main',
             'run_id':int(env['GITHUB_RUN_ID']), 'attempt':int(env['GITHUB_RUN_ATTEMPT']),
-            'platform':'linux/amd64', 'image':'ghcr.io/ai-workspace-services/accounts@'+matches[0]}
+            'platform':'linux/amd64', 'image':'ghcr.io/shipyard-kit/accounts@'+matches[0]}
 
 
 def main():

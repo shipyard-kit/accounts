@@ -11,7 +11,7 @@ cleanup() {
 trap cleanup EXIT
 
 export RUNNER_TEMP="${test_temp_dir}"
-export GITHUB_REPOSITORY="ai-workspace-services/accounts"
+export GITHUB_REPOSITORY="shipyard-kit/accounts"
 export GITHUB_SHA="b2c89b53e774c398cb0653e124ca0121f0a014b7"
 export GITHUB_REF_TYPE="tag"
 export RELEASE_TAG="daily-build-2026.08.17-r2"
