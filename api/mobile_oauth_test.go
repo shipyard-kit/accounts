@@ -1,71 +1,663 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"account/internal/auth"
 	"account/internal/store"
+
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
-func TestMobileOAuth(t *testing.T) {
-	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "console.svc.plus")
+func mobileChallenge(verifier string) string {
+	hash := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(hash[:])
+}
+
+func mobileStartURL(provider, state, verifier string) string {
+	return "/api/auth/oauth/mobile/" + provider +
+		"?state=" + url.QueryEscape(state) +
+		"&code_challenge_method=S256" +
+		"&code_challenge=" + url.QueryEscape(mobileChallenge(verifier)) +
+		"&return_to=https://example.org"
+}
+
+func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
+	for _, ck := range cookies {
+		if ck.Name == name {
+			return ck
+		}
+	}
+	return nil
+}
+
+func TestMobileOAuthAvailabilityAndParameterValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	st := store.NewMemoryStore()
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": &stubOAuthProvider{},
+	}))
+
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+
+	// Unconfigured github and unsupported providers (apple, unknown) return 404.
+	for _, p := range []string{"github", "apple", "unknown"} {
+		for _, suffix := range []string{"?availability=1", ""} {
+			w := get("/api/auth/oauth/mobile/" + p + suffix)
+			if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "provider_not_found") {
+				t.Fatalf("provider %s%s: got %d %s, want 404 provider_not_found", p, suffix, w.Code, w.Body.String())
+			}
+		}
+	}
+
+	// Configured google advertises S256 with no-store cache headers.
+	avail := get("/api/auth/oauth/mobile/google?availability=1")
+	if avail.Code != http.StatusOK {
+		t.Fatalf("availability: got %d %s", avail.Code, avail.Body.String())
+	}
+	if avail.Header().Get("Cache-Control") != "no-store" || avail.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("expected no-store and no-referrer headers, got %v", avail.Header())
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(avail.Body.Bytes(), &payload); err != nil || payload["mobileOAuth"] != "S256" {
+		t.Fatalf("unexpected availability body: %s", avail.Body.String())
+	}
+
+	validState := strings.Repeat("b", 64)
+	validChallenge := mobileChallenge(mockOAuthBrowserKey)
+	badQueries := []string{
+		"",
+		"?state=short&code_challenge_method=S256&code_challenge=" + validChallenge,
+		"?state=" + strings.Repeat("z", 64) + "&code_challenge_method=S256&code_challenge=" + validChallenge,
+		"?state=" + validState + "&code_challenge=" + validChallenge,
+		"?state=" + validState + "&code_challenge_method=plain&code_challenge=" + validChallenge,
+		"?state=" + validState + "&code_challenge_method=S256&code_challenge=short",
+		"?state=" + validState + "&code_challenge_method=S256&code_challenge=" + validChallenge + "=",
+		"?state=" + validState + "&code_challenge_method=S256&code_challenge=" + strings.Repeat("!", 43),
+	}
+	for _, q := range badQueries {
+		w := get("/api/auth/oauth/mobile/google" + q)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_request") {
+			t.Fatalf("query %q: got %d %s, want 400 invalid_request", q, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestMobileOAuthWorksInIsolatedEnvironmentWithoutProdDomain(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	profile := &auth.OAuthUserProfile{ID: "iso-google-1", Email: "iso@example.invalid", Verified: true}
+	user := seedActiveUser(t, st, "Iso User", profile.Email, uuid.NewString())
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": &stubOAuthProvider{profile: profile},
+	}))
+
+	state := strings.Repeat("a", 64)
+	startReq := httptest.NewRequest(http.MethodGet, mobileStartURL("google", state, mockOAuthBrowserKey), nil)
+	opened := httptest.NewRecorder()
+	router.ServeHTTP(opened, startReq)
+	if opened.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 start redirect, got %d %s", opened.Code, opened.Body.String())
+	}
+	stateCookie := findCookie(opened.Result().Cookies(), oauthStateCookie)
+	if stateCookie == nil || !stateCookie.Secure || !stateCookie.HttpOnly || stateCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected Secure HttpOnly Lax state cookie for mobile OAuth, got %+v", stateCookie)
+	}
+	loc, _ := url.Parse(opened.Header().Get("Location"))
+	if loc == nil || loc.Query().Get("state") == "" || loc.Query().Get("state") == state {
+		t.Fatalf("expected independent provider state, got %s", opened.Header().Get("Location"))
+	}
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/google?code=stub&state="+loc.Query().Get("state"), nil)
+	cbReq.AddCookie(stateCookie)
+	cbRec := httptest.NewRecorder()
+	router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 mobile callback in isolated env, got %d %s", cbRec.Code, cbRec.Body.String())
+	}
+	cleared := findCookie(cbRec.Result().Cookies(), oauthStateCookie)
+	if cleared == nil || cleared.MaxAge != -1 || !cleared.Secure {
+		t.Fatalf("expected cleared Secure state cookie on callback, got %+v", cleared)
+	}
+	redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+	if redirect == nil || redirect.Scheme != "plus.svc.xconnect.auth" || redirect.Host != "oauth" || redirect.Path != "/callback" ||
+		redirect.Query().Get("state") != state || len(redirect.Query()) != 2 {
+		t.Fatalf("unexpected mobile redirect: %s", cbRec.Header().Get("Location"))
+	}
+
+	data := postOAuthExchange(t, router, map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}, mockOAuthBrowserKey, http.StatusOK)
+	if data["token"] == nil {
+		t.Fatalf("expected session token, got %+v", data)
+	}
+	linkedID, err := st.GetOAuthIdentityUserID(ctx, "google", profile.ID)
+	if err != nil || linkedID != user.ID {
+		t.Fatalf("expected identity linked to %s, got %q err=%v", user.ID, linkedID, err)
+	}
+}
+
+func TestMobileOAuthCookieStateReplayCancelAndExpiry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	profile := &auth.OAuthUserProfile{ID: "edge-gh-1", Email: "edge@example.invalid", Verified: true}
+	seedActiveUser(t, st, "Edge User", profile.Email, uuid.NewString())
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"github": &stubOAuthProvider{profile: profile},
+	}))
+
+	// 1. Missing and mismatched cookie, callback replay, wrong/missing verifier, exchange replay.
+	state := strings.Repeat("c", 64)
+	opened := httptest.NewRecorder()
+	router.ServeHTTP(opened, httptest.NewRequest(http.MethodGet, mobileStartURL("github", state, mockOAuthBrowserKey), nil))
+	if opened.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("start failed: %d", opened.Code)
+	}
+	loc, _ := url.Parse(opened.Header().Get("Location"))
+	providerState := loc.Query().Get("state")
+	stateCookie := findCookie(opened.Result().Cookies(), oauthStateCookie)
+	cbPath := "/api/auth/oauth/callback/github?code=stub&state=" + providerState
+
+	// Missing cookie.
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, cbPath, nil))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("missing cookie: got %d %s", w.Code, w.Body.String())
+	}
+	// Mismatched cookie.
+	wrongCookieReq := httptest.NewRequest(http.MethodGet, cbPath, nil)
+	wrongCookieReq.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: strings.Repeat("0", 64)})
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, wrongCookieReq)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("mismatched cookie: got %d %s", w.Code, w.Body.String())
+	}
+	// Valid callback succeeds once.
+	validReq := httptest.NewRequest(http.MethodGet, cbPath, nil)
+	validReq.AddCookie(stateCookie)
+	cbRec := httptest.NewRecorder()
+	router.ServeHTTP(cbRec, validReq)
+	if cbRec.Code != http.StatusSeeOther {
+		t.Fatalf("valid callback: got %d %s", cbRec.Code, cbRec.Body.String())
+	}
+	// Provider callback replay rejected.
+	replayReq := httptest.NewRequest(http.MethodGet, cbPath, nil)
+	replayReq.AddCookie(stateCookie)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, replayReq)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("callback replay: got %d %s", w.Code, w.Body.String())
+	}
+
+	redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+	codeBody := map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}
+	postOAuthExchange(t, router, codeBody, "", http.StatusUnauthorized)
+	postOAuthExchange(t, router, codeBody, strings.Repeat("f", 64), http.StatusUnauthorized)
+	postOAuthExchange(t, router, codeBody, mockOAuthBrowserKey, http.StatusOK)
+	postOAuthExchange(t, router, codeBody, mockOAuthBrowserKey, http.StatusUnauthorized)
+
+	// 2. Provider cancel redirects with oauth_cancelled, clears cookie, and consumes state.
+	cancelState := strings.Repeat("d", 64)
+	cancelOpen := httptest.NewRecorder()
+	router.ServeHTTP(cancelOpen, httptest.NewRequest(http.MethodGet, mobileStartURL("github", cancelState, mockOAuthBrowserKey), nil))
+	cancelLoc, _ := url.Parse(cancelOpen.Header().Get("Location"))
+	cancelProviderState := cancelLoc.Query().Get("state")
+	cancelCookie := findCookie(cancelOpen.Result().Cookies(), oauthStateCookie)
+	cancelCB := "/api/auth/oauth/callback/github?error=access_denied&state=" + cancelProviderState
+	cancelReq := httptest.NewRequest(http.MethodGet, cancelCB, nil)
+	cancelReq.AddCookie(cancelCookie)
+	cancelRec := httptest.NewRecorder()
+	router.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusSeeOther {
+		t.Fatalf("cancel callback: got %d %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	cleared := findCookie(cancelRec.Result().Cookies(), oauthStateCookie)
+	if cleared == nil || cleared.MaxAge != -1 || !cleared.Secure {
+		t.Fatalf("cancel callback did not clear Secure cookie: %+v", cleared)
+	}
+	cTarget, _ := url.Parse(cancelRec.Header().Get("Location"))
+	if cTarget == nil || cTarget.Scheme != "plus.svc.xconnect.auth" || cTarget.Host != "oauth" || cTarget.Path != "/callback" ||
+		cTarget.Query().Get("error") != "oauth_cancelled" || cTarget.Query().Get("state") != cancelState || len(cTarget.Query()) != 2 {
+		t.Fatalf("unexpected cancel redirect: %s", cancelRec.Header().Get("Location"))
+	}
+	cancelReplay := httptest.NewRequest(http.MethodGet, cancelCB, nil)
+	cancelReplay.AddCookie(cancelCookie)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, cancelReplay)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("cancel replay accepted: %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Expired state, expired exchange code, and expired enrollment token are rejected.
+	expiredTime := time.Now().Add(-time.Minute)
+	expiredState := strings.Repeat("e", 64)
+	intentJSON, _ := json.Marshal(oauthIntent{
+		Provider:    "github",
+		MobileState: strings.Repeat("1", 64),
+		BrowserHash: hex.EncodeToString(func() []byte { s := sha256.Sum256([]byte(mockOAuthBrowserKey)); return s[:] }()),
+	})
+	if err := st.CreateOAuthExchangeCode(ctx, oauthRecordKey("state", expiredState), string(intentJSON), expiredTime, expiredTime); err != nil {
+		t.Fatal(err)
+	}
+	expStateReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/github?code=stub&state="+expiredState, nil)
+	expStateReq.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: expiredState})
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, expStateReq)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("expired state accepted: %d %s", w.Code, w.Body.String())
+	}
+
+	expiredCode := strings.Repeat("2", 64)
+	browserSum := sha256.Sum256([]byte(mockOAuthBrowserKey))
+	if err := st.CreateOAuthExchangeCode(ctx, oauthRecordKey("session", expiredCode+hex.EncodeToString(browserSum[:])), "sess-expired", expiredTime, expiredTime); err != nil {
+		t.Fatal(err)
+	}
+	postOAuthExchange(t, router, map[string]string{"exchange_code": "web_" + expiredCode}, mockOAuthBrowserKey, http.StatusUnauthorized)
+
+	expiredEnrollment := strings.Repeat("3", 64)
+	if err := st.CreateOAuthExchangeCode(ctx, oauthRecordKey("enrollment", expiredEnrollment), `{}`, expiredTime, expiredTime); err != nil {
+		t.Fatal(err)
+	}
+	postOAuthExchange(t, router, map[string]string{"action": "send_email", "enrollment_token": expiredEnrollment}, "", http.StatusUnauthorized)
+	postOAuthExchange(t, router, map[string]string{"action": "confirm_email", "enrollment_token": expiredEnrollment, "code": "123456"}, "", http.StatusUnauthorized)
+}
+
+func TestMobileOAuthFirstEnrollmentEmailOTPAndUnverifiedLocalGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
 	for _, provider := range []string{"google", "github"} {
 		t.Run(provider, func(t *testing.T) {
+			ctx := context.Background()
 			st := store.NewMemoryStore()
-			profile := &auth.OAuthUserProfile{ID: "example", Email: "mobile@example.org", Verified: true}
-			existing := provider == "google"
-			if existing {
-				if err := st.CreateUser(context.Background(), &store.User{Name: "mobile", Email: profile.Email, EmailVerified: true, Active: true, Role: store.RoleUser, Level: store.LevelUser}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			mail := &testEmailSender{}
+			profile := &auth.OAuthUserProfile{ID: "new-" + provider + "-id", Name: "New " + provider, Email: "new-" + provider + "@example.invalid", Verified: true}
+			stub := &stubOAuthProvider{profile: profile}
+
 			router := gin.New()
-			RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{provider: &stubOAuthProvider{profile: profile}}))
-			start := "/api/auth/oauth/mobile/" + provider
-			get := func(path string) *httptest.ResponseRecorder {
-				w := httptest.NewRecorder()
-				router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
-				return w
-			}
-			if get(start).Code != 400 || get(start+"?availability=1").Code != 200 {
-				t.Fatal("challenge or availability")
-			}
-			hash := sha256.Sum256([]byte(mockOAuthBrowserKey))
-			state := strings.Repeat("b", 64)
-			opened := get(start + "?state=" + state + "&code_challenge_method=S256&code_challenge=" + base64.RawURLEncoding.EncodeToString(hash[:]) + "&return_to=https://example.org")
+			RegisterRoutes(router, WithStore(st), WithEmailSender(mail), WithEmailVerification(false),
+				WithOAuthProviders(map[string]auth.OAuthProvider{provider: stub}))
+
+			// First enrollment flow requires S256 verifier and 6-digit email OTP.
+			state := strings.Repeat("4", 64)
+			opened := httptest.NewRecorder()
+			router.ServeHTTP(opened, httptest.NewRequest(http.MethodGet, mobileStartURL(provider, state, mockOAuthBrowserKey), nil))
 			loc, _ := url.Parse(opened.Header().Get("Location"))
-			if opened.Code != 307 || loc.Query().Get("state") == state {
-				t.Fatal("missing independent provider state")
+			cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/"+provider+"?code=stub&state="+loc.Query().Get("state"), nil)
+			cbReq.AddCookie(findCookie(opened.Result().Cookies(), oauthStateCookie))
+			cbRec := httptest.NewRecorder()
+			router.ServeHTTP(cbRec, cbReq)
+			if cbRec.Code != http.StatusSeeOther {
+				t.Fatalf("callback: got %d %s", cbRec.Code, cbRec.Body.String())
 			}
-			callback := "/api/auth/oauth/callback/" + provider + "?code=stub&state=" + loc.Query().Get("state")
-			if get(callback).Code != 400 {
-				t.Fatal("missing state cookie accepted")
+			redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+			handoff := redirect.Query().Get("exchange_code")
+			if !strings.HasPrefix(handoff, "bind_web_") {
+				t.Fatalf("expected bind_web_ exchange code, got %q", handoff)
 			}
-			req := httptest.NewRequest("GET", callback, nil)
-			for _, cookie := range opened.Result().Cookies() {
-				req.AddCookie(cookie)
+			if _, err := st.GetUserByEmail(ctx, profile.Email); !errors.Is(err, store.ErrUserNotFound) {
+				t.Fatalf("account created before OTP: %v", err)
 			}
-			result := httptest.NewRecorder()
-			router.ServeHTTP(result, req)
-			redirect, _ := url.Parse(result.Header().Get("Location"))
-			if result.Code != 303 || redirect.Scheme != "plus.svc.xconnect.auth" || redirect.Host != "oauth" || redirect.Path != "/callback" || redirect.Query().Get("state") != state || len(redirect.Query()) != 2 {
-				t.Fatalf("unexpected callback status %d", result.Code)
+
+			postOAuthExchange(t, router, map[string]string{"exchange_code": handoff}, "", http.StatusUnauthorized)
+			postOAuthExchange(t, router, map[string]string{"exchange_code": handoff}, strings.Repeat("f", 64), http.StatusUnauthorized)
+			pending := postOAuthExchange(t, router, map[string]string{"exchange_code": handoff}, mockOAuthBrowserKey, http.StatusOK)
+			postOAuthExchange(t, router, map[string]string{"exchange_code": handoff}, mockOAuthBrowserKey, http.StatusUnauthorized)
+
+			enrollmentToken, _ := pending["enrollmentToken"].(string)
+			if pending["requiresEmailBinding"] != true || enrollmentToken == "" || pending["email"] != profile.Email {
+				t.Fatalf("unexpected pending payload: %+v", pending)
 			}
-			body := map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}
-			postOAuthExchange(t, router, body, "", 401)
-			postOAuthExchange(t, router, body, strings.Repeat("f", 64), 401)
-			data := postOAuthExchange(t, router, body, mockOAuthBrowserKey, 200)
-			if existing && data["token"] == nil || !existing && data["requiresEmailBinding"] != true {
-				t.Fatal("incorrect enrollment state")
+
+			postOAuthExchange(t, router, map[string]string{"action": "send_email", "enrollment_token": enrollmentToken}, "", http.StatusOK)
+			msg, ok := mail.last()
+			if !ok || len(msg.To) != 1 || msg.To[0] != profile.Email {
+				t.Fatal("OTP email not delivered to expected address")
 			}
-			postOAuthExchange(t, router, body, mockOAuthBrowserKey, 401)
+			otp := extractVerificationCodeFromMessage(t, msg)
+			wrongOTP := "000000"
+			if otp == wrongOTP {
+				wrongOTP = "000001"
+			}
+			postOAuthExchange(t, router, map[string]string{"action": "confirm_email", "enrollment_token": enrollmentToken, "code": wrongOTP}, "", http.StatusBadRequest)
+			if _, err := st.GetUserByEmail(ctx, profile.Email); !errors.Is(err, store.ErrUserNotFound) {
+				t.Fatalf("account created on wrong OTP: %v", err)
+			}
+
+			confirmBody := map[string]string{"action": "confirm_email", "enrollment_token": enrollmentToken, "code": otp}
+			session := postOAuthExchange(t, router, confirmBody, "", http.StatusOK)
+			if session["token"] == nil || session["access_token"] != session["token"] || session["token_type"] != "Bearer" {
+				t.Fatalf("expected consistent token payload, got %+v", session)
+			}
+			userMap, ok := session["user"].(map[string]any)
+			if !ok || userMap["email"] != profile.Email || userMap["uuid"] == "" {
+				t.Fatalf("expected sanitized user in confirm_email response, got %+v", session["user"])
+			}
+			postOAuthExchange(t, router, confirmBody, "", http.StatusUnauthorized)
+
+			created, err := st.GetUserByEmail(ctx, profile.Email)
+			if err != nil || !created.EmailVerified || created.ID != userMap["uuid"] {
+				t.Fatalf("created user mismatch: %+v err=%v", created, err)
+			}
+			linkedID, err := st.GetOAuthIdentityUserID(ctx, provider, profile.ID)
+			if err != nil || linkedID != created.ID {
+				t.Fatalf("expected linked identity %s, got %q err=%v", created.ID, linkedID, err)
+			}
+
+			// Returning bound identity resolves to same user even when provider email changes.
+			stub.profile = &auth.OAuthUserProfile{ID: profile.ID, Email: "changed-" + provider + "@example.invalid", Verified: true}
+			reOpen := httptest.NewRecorder()
+			router.ServeHTTP(reOpen, httptest.NewRequest(http.MethodGet, mobileStartURL(provider, strings.Repeat("5", 64), mockOAuthBrowserKey), nil))
+			reLoc, _ := url.Parse(reOpen.Header().Get("Location"))
+			reCB := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/"+provider+"?code=stub&state="+reLoc.Query().Get("state"), nil)
+			reCB.AddCookie(findCookie(reOpen.Result().Cookies(), oauthStateCookie))
+			reRec := httptest.NewRecorder()
+			router.ServeHTTP(reRec, reCB)
+			if reRec.Code != http.StatusSeeOther {
+				t.Fatalf("returning login callback failed: %d %s", reRec.Code, reRec.Body.String())
+			}
+			reRedirect, _ := url.Parse(reRec.Header().Get("Location"))
+			reSession := postOAuthExchange(t, router, map[string]string{"exchange_code": reRedirect.Query().Get("exchange_code")}, mockOAuthBrowserKey, http.StatusOK)
+			reUser, _ := reSession["user"].(map[string]any)
+			if reUser["uuid"] != created.ID {
+				t.Fatalf("returning identity resolved to %v, want %s", reUser["uuid"], created.ID)
+			}
+			if _, err := st.GetUserByEmail(ctx, stub.profile.Email); !errors.Is(err, store.ErrUserNotFound) {
+				t.Fatalf("unexpected duplicate user created for changed email: %v", err)
+			}
+
+			// Existing unverified local account is rejected with 403 email_not_verified and never linked.
+			unverified := &store.User{
+				Name:          "unv-" + provider,
+				Email:         "unv-" + provider + "@example.invalid",
+				EmailVerified: false,
+				Active:        true,
+				Level:         store.LevelUser,
+				Role:          store.RoleUser,
+				Groups:        []string{"User"},
+			}
+			if err := st.CreateUser(ctx, unverified); err != nil {
+				t.Fatal(err)
+			}
+			stub.profile = &auth.OAuthUserProfile{ID: "unv-ext-" + provider, Email: unverified.Email, Verified: true}
+			uOpen := httptest.NewRecorder()
+			router.ServeHTTP(uOpen, httptest.NewRequest(http.MethodGet, mobileStartURL(provider, strings.Repeat("6", 64), mockOAuthBrowserKey), nil))
+			uLoc, _ := url.Parse(uOpen.Header().Get("Location"))
+			uCB := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/"+provider+"?code=stub&state="+uLoc.Query().Get("state"), nil)
+			uCB.AddCookie(findCookie(uOpen.Result().Cookies(), oauthStateCookie))
+			uRec := httptest.NewRecorder()
+			router.ServeHTTP(uRec, uCB)
+			if uRec.Code != http.StatusForbidden || !strings.Contains(uRec.Body.String(), "email_not_verified") {
+				t.Fatalf("expected 403 email_not_verified for unverified local user, got %d %s", uRec.Code, uRec.Body.String())
+			}
+			if _, err := st.GetOAuthIdentityUserID(ctx, provider, stub.profile.ID); !errors.Is(err, store.ErrUserNotFound) {
+				t.Fatalf("unverified local account must not be linked: %v", err)
+			}
 		})
 	}
+}
+
+func TestCrossProviderIdentityAndEntitlementConsistency(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	h := &handler{store: st}
+	user := seedActiveUser(t, st, "Unified User", "unified@example.invalid", uuid.NewString())
+	if err := st.UpsertBillingPlan(ctx, &store.BillingPlan{
+		PlanID:             store.BillingPlanPlusMonthly2026,
+		PackageName:        "plus",
+		IncludedQuotaBytes: 600,
+		Active:             true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	end := now.Add(30 * 24 * time.Hour)
+
+	// Reject cross-account Apple IAP claim.
+	foreignTx := appleTransaction{
+		TransactionID:         "tx-foreign",
+		OriginalTransactionID: "orig-foreign",
+		ProductID:             appleProducts[1].ProductID,
+		Environment:           "Sandbox",
+		PurchaseDate:          now.Add(-time.Minute).UnixMilli(),
+		ExpiresDate:           end.UnixMilli(),
+		SignedDate:            now.UnixMilli(),
+		AppAccountToken:       uuid.NewString(),
+	}
+	if err := h.syncAppleTransaction(ctx, user, foreignTx); !errors.Is(err, errAppleClaim) {
+		t.Fatalf("expected errAppleClaim for foreign appAccountToken, got %v", err)
+	}
+
+	// Sync valid Apple IAP subscription onto the unified user.
+	validTx := foreignTx
+	validTx.TransactionID = "tx-unified-1"
+	validTx.OriginalTransactionID = "orig-unified-1"
+	validTx.AppAccountToken = user.ID
+	if err := h.syncAppleTransaction(ctx, user, validTx); err != nil {
+		t.Fatalf("syncAppleTransaction failed: %v", err)
+	}
+
+	idKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := oidc.NewVerifier(
+		auth.AppleIssuer,
+		&oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&idKey.PublicKey}},
+		&oidc.Config{ClientID: auth.DefaultAppleIOSBundleID},
+	)
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithAppleNativeVerifier(verifier), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": &stubOAuthProvider{profile: &auth.OAuthUserProfile{ID: "g-unified", Email: user.Email, Verified: true}},
+		"github": &stubOAuthProvider{profile: &auth.OAuthUserProfile{ID: "gh-unified", Email: user.Email, Verified: true}},
+	}))
+
+	// Acquire sessions via Apple native, Google mobile, and GitHub mobile.
+	tokens := map[string]string{}
+
+	nonce := uuid.NewString()
+	appleJWT := signAppleIDTokenForTest(t, idKey, map[string]any{
+		"iss":            auth.AppleIssuer,
+		"aud":            auth.DefaultAppleIOSBundleID,
+		"sub":            "apple-unified",
+		"nonce":          sha256HexForTest(nonce),
+		"email":          user.Email,
+		"email_verified": true,
+		"iat":            now.Unix(),
+		"exp":            now.Add(time.Hour).Unix(),
+	})
+	rawBody, _ := json.Marshal(map[string]string{"identityToken": appleJWT, "nonce": nonce})
+	appleReq := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/apple/native", bytes.NewReader(rawBody))
+	appleReq.Header.Set("Content-Type", "application/json")
+	appleRec := httptest.NewRecorder()
+	router.ServeHTTP(appleRec, appleReq)
+	if appleRec.Code != http.StatusOK {
+		t.Fatalf("apple native login failed: %d %s", appleRec.Code, appleRec.Body.String())
+	}
+	var appleResp map[string]any
+	if err := json.Unmarshal(appleRec.Body.Bytes(), &appleResp); err != nil {
+		t.Fatal(err)
+	}
+	tokens["apple"], _ = appleResp["token"].(string)
+
+	for _, provider := range []string{"google", "github"} {
+		openRec := httptest.NewRecorder()
+		router.ServeHTTP(openRec, httptest.NewRequest(http.MethodGet, mobileStartURL(provider, strings.Repeat("7", 64), mockOAuthBrowserKey), nil))
+		loc, _ := url.Parse(openRec.Header().Get("Location"))
+		cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/"+provider+"?code=stub&state="+loc.Query().Get("state"), nil)
+		cbReq.AddCookie(findCookie(openRec.Result().Cookies(), oauthStateCookie))
+		cbRec := httptest.NewRecorder()
+		router.ServeHTTP(cbRec, cbReq)
+		if cbRec.Code != http.StatusSeeOther {
+			t.Fatalf("%s mobile callback failed: %d %s", provider, cbRec.Code, cbRec.Body.String())
+		}
+		redir, _ := url.Parse(cbRec.Header().Get("Location"))
+		ex := postOAuthExchange(t, router, map[string]string{"exchange_code": redir.Query().Get("exchange_code")}, mockOAuthBrowserKey, http.StatusOK)
+		tokens[provider], _ = ex["token"].(string)
+	}
+
+	for provider, tok := range tokens {
+		if tok == "" {
+			t.Fatalf("missing session token for %s", provider)
+		}
+		// Session resolves to exact same user ID.
+		sessReq := httptest.NewRequest(http.MethodGet, "/api/auth/session", nil)
+		sessReq.Header.Set("Authorization", "Bearer "+tok)
+		sessRec := httptest.NewRecorder()
+		router.ServeHTTP(sessRec, sessReq)
+		if sessRec.Code != http.StatusOK {
+			t.Fatalf("%s session lookup failed: %d %s", provider, sessRec.Code, sessRec.Body.String())
+		}
+		var sessResp struct {
+			User struct {
+				UUID string `json:"uuid"`
+			} `json:"user"`
+		}
+		if err := json.Unmarshal(sessRec.Body.Bytes(), &sessResp); err != nil || sessResp.User.UUID != user.ID {
+			t.Fatalf("%s resolved uuid %q, want %q (%s)", provider, sessResp.User.UUID, user.ID, sessRec.Body.String())
+		}
+
+		// Apple catalog returns exact same appAccountToken == user.ID and 3 products.
+		catReq := httptest.NewRequest(http.MethodGet, "/api/account/apple/catalog", nil)
+		catReq.Header.Set("Authorization", "Bearer "+tok)
+		catRec := httptest.NewRecorder()
+		router.ServeHTTP(catRec, catReq)
+		if catRec.Code != http.StatusOK {
+			t.Fatalf("%s catalog failed: %d %s", provider, catRec.Code, catRec.Body.String())
+		}
+		var catResp struct {
+			AppAccountToken string `json:"appAccountToken"`
+			Products        []any  `json:"products"`
+		}
+		if err := json.Unmarshal(catRec.Body.Bytes(), &catResp); err != nil || catResp.AppAccountToken != user.ID || len(catResp.Products) != 3 {
+			t.Fatalf("%s unexpected catalog: %s", provider, catRec.Body.String())
+		}
+	}
+
+	subs, err := st.ListSubscriptionsByUser(ctx, user.ID)
+	if err != nil || len(subs) != 1 || subs[0].Status != "active" || subs[0].PlanID != store.BillingPlanPlusMonthly2026 {
+		t.Fatalf("unexpected unified subscriptions: %+v err=%v", subs, err)
+	}
+	quota, err := st.GetAccountQuotaState(ctx, user.ID)
+	if err != nil || quota == nil || quota.RemainingIncludedQuota != 600 || quota.ProxyAccessState != "active" {
+		t.Fatalf("unexpected unified quota state: %+v err=%v", quota, err)
+	}
+
+	// Unverified account is blocked from both Apple IAP and Stripe checkout.
+	unverified := &store.User{
+		Name:          "unv-buyer",
+		Email:         "unv-buyer@example.invalid",
+		EmailVerified: false,
+		Active:        true,
+		Level:         store.LevelUser,
+		Role:          store.RoleUser,
+		Groups:        []string{"User"},
+		ProxyUUID:     uuid.NewString(),
+	}
+	if err := st.CreateUser(ctx, unverified); err != nil {
+		t.Fatal(err)
+	}
+	unvSess := "sess-unv-" + uuid.NewString()
+	if err := st.CreateSession(ctx, unvSess, unverified.ID, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/api/account/apple/catalog", ""},
+		{http.MethodPost, "/api/account/apple/sync", `{"signedTransactionInfo":"dummy"}`},
+		{http.MethodPost, "/api/auth/stripe/checkout", `{}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+unvSess)
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "email_not_verified") {
+			t.Fatalf("%s %s: expected 403 email_not_verified, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestWebOAuthFlowUnchangedRegression(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "console.svc.plus")
+
+	st := store.NewMemoryStore()
+	profile := &auth.OAuthUserProfile{ID: "web-g-1", Email: "web@example.invalid", Verified: true}
+	seedActiveUser(t, st, "Web User", profile.Email, uuid.NewString())
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": &stubOAuthProvider{profile: profile},
+	}))
+
+	req := startOAuthCallbackRequest(t, router, "google", "stub", url.Values{"return_to": {"/panel"}}, "")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 web redirect, got %d %s", rec.Code, rec.Body.String())
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	if loc == nil || loc.Scheme != "https" || loc.Host != "console.svc.plus" || loc.Path != "/login" ||
+		loc.Query().Get("exchange_code") == "" || loc.Query().Get("redirect") != "/panel" {
+		t.Fatalf("unexpected web redirect location: %s", rec.Header().Get("Location"))
+	}
+}
+
+func TestExchangeTokenRejectsArchivedUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	archivedAt := time.Now().UTC().Add(-time.Hour)
+	user := seedActiveUser(t, st, "Archived User", "archived@example.invalid", uuid.NewString())
+	user.ArchivedAt = &archivedAt
+	if err := st.UpdateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	sessionToken := "sess-archived-" + uuid.NewString()
+	if err := st.CreateSession(ctx, sessionToken, user.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	code := strings.Repeat("8", 64)
+	if err := st.CreateOAuthExchangeCode(ctx, code, sessionToken, time.Now().Add(time.Hour), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st))
+	postOAuthExchange(t, router, map[string]string{"exchange_code": code}, "", http.StatusForbidden)
 }

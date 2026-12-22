@@ -2032,7 +2032,7 @@ func (h *handler) exchangeToken(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "session_user_lookup_failed", "failed to load session user")
 		return
 	}
-	if !user.Active {
+	if !user.Active || user.ArchivedAt != nil {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}

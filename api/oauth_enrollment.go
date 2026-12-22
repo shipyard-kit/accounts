@@ -190,9 +190,9 @@ func oauthParam(c *gin.Context, key string) string {
 	return c.Query(key)
 }
 
-func setOAuthStateCookie(c *gin.Context, providerName, frontend, state string, maxAge int) {
-	secure := strings.HasPrefix(frontend, "https://")
-	if providerName == "apple" && secure {
+func setOAuthStateCookie(c *gin.Context, intent oauthIntent, state string, maxAge int) {
+	secure := intent.MobileState != "" || strings.HasPrefix(intent.Frontend, "https://")
+	if intent.Provider == "apple" && secure {
 		c.SetSameSite(http.SameSiteNoneMode)
 	} else {
 		c.SetSameSite(http.SameSiteLaxMode)
@@ -233,6 +233,7 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
 	if c.Query("availability") == "1" {
 		c.JSON(http.StatusOK, gin.H{"mobileOAuth": "S256"})
 		return
@@ -244,7 +245,7 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid mobile OAuth parameters")
 		return
 	}
-	h.startOAuth(c, oauthIntent{Provider: provider, Frontend: "https://console.svc.plus", MobileState: state, BrowserHash: hex.EncodeToString(raw)})
+	h.startOAuth(c, oauthIntent{Provider: provider, MobileState: state, BrowserHash: hex.EncodeToString(raw)})
 }
 
 func (h *handler) oauthLogin(c *gin.Context) {
@@ -271,14 +272,14 @@ func (h *handler) oauthLogin(c *gin.Context) {
 }
 
 func (h *handler) startOAuth(c *gin.Context, intent oauthIntent) {
-	providerName, frontend := intent.Provider, intent.Frontend
+	providerName := intent.Provider
 	provider := h.oauthProviders[providerName]
 	state, err := h.newOAuthRecord(c.Request.Context(), "state", intent, oauthStateTTL, "")
 	if err != nil {
 		respondError(c, http.StatusServiceUnavailable, "oauth_state_unavailable", "could not start OAuth")
 		return
 	}
-	setOAuthStateCookie(c, providerName, frontend, state, int(oauthStateTTL.Seconds()))
+	setOAuthStateCookie(c, intent, state, int(oauthStateTTL.Seconds()))
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Redirect(http.StatusTemporaryRedirect, provider.AuthCodeURL(state))
@@ -303,8 +304,16 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	key := oauthRecordKey("state", state)
 	raw, _, found, err := h.store.ReadOAuthEnrollment(ctx, key)
 	var intent oauthIntent
-	if err != nil || !found || json.Unmarshal([]byte(raw), &intent) != nil || intent.Provider != providerName ||
-		h.validateOAuthFrontend(intent.Frontend) == "" {
+	if err != nil || !found || json.Unmarshal([]byte(raw), &intent) != nil || intent.Provider != providerName {
+		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+		return
+	}
+	if intent.MobileState != "" {
+		if !validOAuthToken(intent.MobileState) || intent.BrowserHash == "" {
+			respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+			return
+		}
+	} else if h.validateOAuthFrontend(intent.Frontend) == "" {
 		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 		return
 	}
@@ -318,7 +327,7 @@ func (h *handler) oauthCallback(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 		return
 	}
-	setOAuthStateCookie(c, providerName, intent.Frontend, "", -1)
+	setOAuthStateCookie(c, intent, "", -1)
 	if strings.TrimSpace(oauthParam(c, "error")) != "" {
 		redirectOAuthError(c, intent, "oauth_cancelled")
 		return
@@ -769,11 +778,26 @@ func (h *handler) confirmOAuthEmail(c *gin.Context, req tokenExchangeRequest, ke
 		// The existing reconciler delivers any onboarding mail that was deferred.
 		slog.Error("OAuth welcome enrollment deferred to reconciler")
 	}
+	if user.ID != "" {
+		h.touchUserActivity(ctx, user)
+	}
 	token, expiry, err := h.createSession(user.ID)
 	if err != nil {
 		respondError(c, http.StatusServiceUnavailable, "session_creation_failed", "local account created; restart sign-in")
 		return
 	}
 	_, _, _, _ = h.store.ConsumeOAuthExchangeCode(ctx, key)
-	c.JSON(http.StatusOK, gin.H{"token": token, "expiresAt": expiry.UTC(), "redirectTo": pending.Intent.ReturnTo})
+	expiresIn := int64(time.Until(expiry).Seconds())
+	if expiresIn < 0 {
+		expiresIn = 0
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"token":        token,
+		"access_token": token,
+		"token_type":   "Bearer",
+		"expiresAt":    expiry.UTC(),
+		"expires_in":   expiresIn,
+		"user":         sanitizeUser(user, nil),
+		"redirectTo":   pending.Intent.ReturnTo,
+	})
 }
