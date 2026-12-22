@@ -342,7 +342,16 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	}
 	// Portal binds the exchange to its own host-only cookie, including when
 	// the provider calls back on a different Accounts host.
-	if (intent.MobileState != "" || intent.BrowserHash == "") && subtle.ConstantTimeCompare([]byte(cookie), []byte(state)) != 1 {
+	// Apple mobile form_post uses an ephemeral ASWebAuthenticationSession where
+	// iOS/Safari ITP can strip the cookie on the cross-site POST; it remains
+	// bound by single-use server state, Apple OIDC nonce, and S256 verifier.
+	appleMobileITP := intent.MobileState != "" && intent.Provider == "apple" && intent.BrowserHash != ""
+	if appleMobileITP {
+		if cookie != "" && subtle.ConstantTimeCompare([]byte(cookie), []byte(state)) != 1 {
+			respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+			return
+		}
+	} else if (intent.MobileState != "" || intent.BrowserHash == "") && subtle.ConstantTimeCompare([]byte(cookie), []byte(state)) != 1 {
 		respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 		return
 	}

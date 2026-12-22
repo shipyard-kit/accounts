@@ -826,6 +826,117 @@ func TestMobileOAuthAppleFormPostCallback(t *testing.T) {
 	}
 }
 
+func TestMobileOAuthAppleFormPostAllowsMissingCookieForITP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	st := store.NewMemoryStore()
+	appleProfile := &auth.OAuthUserProfile{
+		ID:       "apple-itp-1",
+		Email:    "apple-itp@example.invalid",
+		Verified: true,
+	}
+	googleProfile := &auth.OAuthUserProfile{
+		ID:       "google-itp-1",
+		Email:    "google-itp@example.invalid",
+		Verified: true,
+	}
+	githubProfile := &auth.OAuthUserProfile{
+		ID:       "github-itp-1",
+		Email:    "github-itp@example.invalid",
+		Verified: true,
+	}
+	user := seedActiveUser(t, st, "ITP User", appleProfile.Email, uuid.NewString())
+	seedActiveUser(t, st, "Google ITP", googleProfile.Email, uuid.NewString())
+	seedActiveUser(t, st, "GitHub ITP", githubProfile.Email, uuid.NewString())
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"apple":  &stubOAuthProvider{profile: appleProfile},
+		"google": &stubOAuthProvider{profile: googleProfile},
+		"github": &stubOAuthProvider{profile: githubProfile},
+	}))
+
+	// 1. Apple mobile form_post succeeds without xc_oauth_state cookie (ephemeral ASWebAuthenticationSession / ITP).
+	state := strings.Repeat("a", 64)
+	opened := httptest.NewRecorder()
+	router.ServeHTTP(opened, httptest.NewRequest(http.MethodGet, mobileStartURL("apple", state, mockOAuthBrowserKey), nil))
+	if opened.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 start redirect, got %d %s", opened.Code, opened.Body.String())
+	}
+	loc, _ := url.Parse(opened.Header().Get("Location"))
+	providerState := loc.Query().Get("state")
+	if providerState == "" || providerState == state {
+		t.Fatalf("expected independent provider state, got %s", opened.Header().Get("Location"))
+	}
+
+	form := url.Values{
+		"code":  {"apple-code"},
+		"state": {providerState},
+	}
+	postApple := func(ck *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/callback/apple", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if ck != nil {
+			req.AddCookie(ck)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Mismatched cookie must still be rejected with 400 invalid_oauth_state (without consuming state).
+	mismatchRec := postApple(&http.Cookie{Name: oauthStateCookie, Value: strings.Repeat("0", 64)})
+	if mismatchRec.Code != http.StatusBadRequest || !strings.Contains(mismatchRec.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("mismatched cookie on Apple mobile form_post: got %d %s, want 400 invalid_oauth_state", mismatchRec.Code, mismatchRec.Body.String())
+	}
+
+	// Missing cookie succeeds once.
+	cbRec := postApple(nil)
+	if cbRec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 See Other for Apple mobile form_post without cookie, got %d %s", cbRec.Code, cbRec.Body.String())
+	}
+	redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+	if redirect == nil || redirect.Scheme != "plus.svc.xconnect.auth" || redirect.Host != "oauth" || redirect.Path != "/callback" ||
+		redirect.Query().Get("state") != state || redirect.Query().Get("exchange_code") == "" || len(redirect.Query()) != 2 {
+		t.Fatalf("unexpected Apple mobile redirect: %s", cbRec.Header().Get("Location"))
+	}
+
+	// Callback replay is still rejected with 400.
+	replayRec := postApple(nil)
+	if replayRec.Code != http.StatusBadRequest || !strings.Contains(replayRec.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("Apple callback replay without cookie: got %d %s, want 400 invalid_oauth_state", replayRec.Code, replayRec.Body.String())
+	}
+
+	// Exchange still requires matching X-OAuth-Browser-Key and rejects replay.
+	codeBody := map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}
+	postOAuthExchange(t, router, codeBody, "", http.StatusUnauthorized)
+	postOAuthExchange(t, router, codeBody, strings.Repeat("f", 64), http.StatusUnauthorized)
+	session := postOAuthExchange(t, router, codeBody, mockOAuthBrowserKey, http.StatusOK)
+	postOAuthExchange(t, router, codeBody, mockOAuthBrowserKey, http.StatusUnauthorized)
+	sessionUser, _ := session["user"].(map[string]any)
+	if session["token"] == nil || sessionUser["uuid"] != user.ID {
+		t.Fatalf("unexpected Apple ITP exchange session: %+v", session)
+	}
+
+	// 2. Google and GitHub mobile callbacks still reject missing cookie with 400.
+	for _, provider := range []string{"google", "github"} {
+		pState := strings.Repeat("c", 64)
+		pOpen := httptest.NewRecorder()
+		router.ServeHTTP(pOpen, httptest.NewRequest(http.MethodGet, mobileStartURL(provider, pState, mockOAuthBrowserKey), nil))
+		if pOpen.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("%s start failed: %d %s", provider, pOpen.Code, pOpen.Body.String())
+		}
+		pLoc, _ := url.Parse(pOpen.Header().Get("Location"))
+		cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/"+provider+"?code=stub&state="+pLoc.Query().Get("state"), nil)
+		pRec := httptest.NewRecorder()
+		router.ServeHTTP(pRec, cbReq)
+		if pRec.Code != http.StatusBadRequest || !strings.Contains(pRec.Body.String(), "invalid_oauth_state") {
+			t.Fatalf("%s missing cookie: got %d %s, want 400 invalid_oauth_state", provider, pRec.Code, pRec.Body.String())
+		}
+	}
+}
+
 func TestMobileOAuthDesktopLoopbackRedirect(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
