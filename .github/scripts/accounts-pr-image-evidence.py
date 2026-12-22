@@ -10,8 +10,8 @@ import subprocess
 import sys
 import time
 
-REPOSITORY = 'ai-workspace-services/accounts'
-IMAGE = 'ghcr.io/ai-workspace-services/accounts'
+REPOSITORY = 'shipyard-kit/accounts'
+IMAGE = 'ghcr.io/shipyard-kit/accounts'
 WORKFLOW = '.github/workflows/ci-pipeline.yml'
 LIMIT = 4_000_000
 
