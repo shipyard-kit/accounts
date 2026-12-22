@@ -27,6 +27,8 @@ type appleTransaction struct {
 	ExpiresDate           int64  `json:"expiresDate"`
 	RevocationDate        int64  `json:"revocationDate"`
 	SignedDate            int64  `json:"signedDate"`
+	Price                 int64  `json:"price"`
+	Currency              string `json:"currency"`
 }
 
 // SHA-256 of https://www.apple.com/certificateauthority/AppleRootCA-G3.cer

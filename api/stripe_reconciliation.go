@@ -24,6 +24,9 @@ type billingReconciliationItem struct {
 	ExternalSubscriptionID string     `json:"externalSubscriptionId,omitempty"`
 	PlanID                 string     `json:"planId,omitempty"`
 	PlanFamily             string     `json:"planFamily,omitempty"`
+	Provider               string     `json:"provider,omitempty"`
+	Environment            string     `json:"environment,omitempty"`
+	Granted                *bool      `json:"granted,omitempty"`
 	StripeProfile          string     `json:"stripeProfile"`
 	StripeAccountID        string     `json:"stripeAccountId,omitempty"`
 	MerchantEntity         string     `json:"merchantEntity,omitempty"`
@@ -246,6 +249,7 @@ func (h *handler) adminBillingReconciliation(c *gin.Context) {
 			ExternalSubscriptionID: extSubID,
 			PlanID:                 planID,
 			PlanFamily:             planFamily,
+			Provider:               "stripe",
 			StripeProfile:          profile,
 			StripeAccountID:        accountID,
 			MerchantEntity:         merchantEntity,
@@ -276,6 +280,136 @@ func (h *handler) adminBillingReconciliation(c *gin.Context) {
 			byTag[tagKey] = tb
 		}
 		tb.add(ccy, inv.AmountMinor, refundedMinor, netMinor)
+	}
+
+	if profileFilter == "" || profileFilter == "app" || profileFilter == "apple" || profileFilter == "apple-sandbox" {
+		now := time.Now().UTC()
+		allUsers, uErr := h.store.ListUsers(ctx)
+		if uErr == nil {
+			for i := range allUsers {
+				u := &allUsers[i]
+				subs, sErr := h.store.ListSubscriptionsByUser(ctx, u.ID)
+				if sErr != nil {
+					continue
+				}
+				for j := range subs {
+					s := &subs[j]
+					if !isAppStoreProvider(s.Provider) {
+						continue
+					}
+					provider := strings.ToLower(strings.TrimSpace(s.Provider))
+					env := parseAppleEnvironment(s)
+					if env == "" {
+						env = "Production"
+					}
+					isSandbox := strings.EqualFold(env, "Sandbox")
+					profile := "apple"
+					recTag := "APP-APPLE-IAP"
+					merchant := "Apple App Store"
+					if provider != "apple" {
+						profile = "google_play"
+						recTag = "APP-GOOGLE-PLAY"
+						merchant = "Google Play"
+					} else if isSandbox {
+						profile = "apple-sandbox"
+						recTag = "APP-APPLE-SANDBOX"
+						merchant = "Apple App Store (Sandbox)"
+					}
+					if profileFilter == "apple" && profile != "apple" {
+						continue
+					}
+					if profileFilter == "apple-sandbox" && profile != "apple-sandbox" {
+						continue
+					}
+					if tagFilter != "" && !strings.EqualFold(recTag, tagFilter) {
+						continue
+					}
+					businessLine := "mobile_app_iap"
+					if businessLineFilter != "" && !strings.EqualFold(businessLine, businessLineFilter) {
+						continue
+					}
+					purchaseDate := subscriptionMetaTime(s.Meta, "purchaseDate")
+					if purchaseDate.IsZero() {
+						purchaseDate = subscriptionMetaTime(s.Meta, "startsAt")
+					}
+					if purchaseDate.IsZero() {
+						purchaseDate = s.CreatedAt
+					}
+					expiresAt := subscriptionMetaTime(s.Meta, "expiresAt")
+					rawStatus := strings.ToLower(strings.TrimSpace(s.Status))
+					isActive := rawStatus == "active" && (expiresAt.IsZero() || now.Before(expiresAt))
+					if provider == "apple" {
+						isActive = appleActive(s, now)
+					}
+					effectiveStatus := rawStatus
+					if !isActive && rawStatus == "active" && !expiresAt.IsZero() && !now.Before(expiresAt) {
+						effectiveStatus = "expired"
+					}
+					var amountMinor int64
+					ccy := "USD"
+					if isSandbox {
+						effectiveStatus = "sandbox_" + effectiveStatus
+					} else {
+						if amt, ok := subscriptionMetaInt64(s.Meta, "amountMinor"); ok && amt > 0 {
+							amountMinor = amt
+						}
+						if c := subscriptionMetaString(s.Meta, "currency"); c != "" {
+							ccy = strings.ToUpper(c)
+						}
+						if isActive {
+							if amountMinor > 0 {
+								effectiveStatus = "paid"
+							} else {
+								effectiveStatus = "verified_iap"
+							}
+						}
+					}
+					granted := s.Meta["granted"] == true
+					planFamily := ""
+					if p := planByID[s.PlanID]; p != nil {
+						planFamily = p.PackageName
+					}
+					item := billingReconciliationItem{
+						InvoiceID:              s.ID,
+						ProviderInvoiceID:      s.ExternalID,
+						ProviderPaymentID:      subscriptionMetaString(s.Meta, "transactionId"),
+						AccountID:              u.ID,
+						AccountEmail:           u.Email,
+						SubscriptionID:         s.ID,
+						ExternalSubscriptionID: s.ExternalID,
+						PlanID:                 s.PlanID,
+						PlanFamily:             planFamily,
+						Provider:               provider,
+						Environment:            env,
+						Granted:                &granted,
+						StripeProfile:          profile,
+						MerchantEntity:         merchant,
+						BusinessLine:           businessLine,
+						ReconciliationTag:      recTag,
+						RegionScope:            "GLOBAL",
+						Currency:               ccy,
+						AmountMinor:            amountMinor,
+						RefundedMinor:          0,
+						NetMinor:               amountMinor,
+						Status:                 effectiveStatus,
+						IssuedAt:               purchaseDate.UTC(),
+					}
+					items = append(items, item)
+					pb, ok := byProfile[profile]
+					if !ok {
+						pb = newReconciliationBucket()
+						byProfile[profile] = pb
+					}
+					pb.add(ccy, amountMinor, 0, amountMinor)
+					tb, ok := byTag[recTag]
+					if !ok {
+						tb = newReconciliationBucket()
+						byTag[recTag] = tb
+					}
+					tb.add(ccy, amountMinor, 0, amountMinor)
+				}
+			}
+		}
 	}
 
 	sort.Slice(items, func(i, j int) bool {

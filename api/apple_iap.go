@@ -98,10 +98,16 @@ func (h *handler) syncAppleTransaction(ctx context.Context, u *store.User, tx ap
 		sub := &store.Subscription{UserID: u.ID, ExternalID: id, Provider: "apple", Kind: "subscription", PlanID: plan, Status: "active", Meta: map[string]any{
 			"transactionId": tx.TransactionID,
 			"productId":     tx.ProductID,
+			"environment":   tx.Environment,
 			"signedDate":    strconv.FormatInt(tx.SignedDate, 10),
 			"purchaseDate":  start.Format(time.RFC3339Nano),
 			"expiresAt":     end.Format(time.RFC3339Nano),
 		}}
+		if tx.Price > 0 && strings.TrimSpace(tx.Currency) != "" {
+			sub.Meta["priceMilli"] = tx.Price
+			sub.Meta["amountMinor"] = tx.Price / 10
+			sub.Meta["currency"] = strings.ToUpper(strings.TrimSpace(tx.Currency))
+		}
 		if tx.RevocationDate > 0 {
 			sub.Status = "revoked"
 		} else if !now.Before(end) {
