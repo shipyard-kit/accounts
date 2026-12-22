@@ -1,0 +1,7 @@
+# SQLFluff path exclusions for `shipyard-kit/accounts` (report-only audit mode).
+# Excludes SQL test fixtures, bootstrap init scripts, and ephemeral audit directories.
+sql/migrations/tests/
+sql/init/
+.audit-tooling/
+.audit-out/
+.audit-reports/

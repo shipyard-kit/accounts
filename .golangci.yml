@@ -1,16 +1,6 @@
-# Analyze-only golangci-lint configuration template (Go 1.25.1 / golangci-lint v2 schema).
-# Copy to repository root as `.golangci.yml`.
-# Target baseline: `shipyard-kit/accounts` (`go 1.25.1`), `shipyard-kit/xconnect-controller`,
-# `shipyard-kit/billing-service`, and `shipyard-kit/content-service`.
-#
+# Analyze-only golangci-lint configuration for `shipyard-kit/accounts` (Go 1.25.1 / golangci-lint v2 schema).
 # Run (read-only JSON report, never pass `--fix`):
 #   golangci-lint run --config .golangci.yml --output.json.path golangci.json ./...
-#
-# Note for repositories still pinned to golangci-lint v1.x:
-#   - Remove `version: "2"`.
-#   - Move `linters.settings` -> `linters-settings`.
-#   - Add `run.go: "1.25.1"`.
-#   - Use `--out-format json` instead of `--output.json.path`.
 
 version: "2"
 
@@ -49,7 +39,7 @@ linters:
             - pkg: "*/cmd/*"
               desc: "Packages under internal/ must not import entrypoint packages under cmd/."
             - pkg: "account/cmd"
-              desc: "Packages under internal/ must not import account/cmd/* (adjust module path per repo)."
+              desc: "Packages under internal/ must not import account/cmd/*."
 
         # Rule stub for staged migration of direct DB driver access out of HTTP handlers (`api/*`).
         # Baseline note: `shipyard-kit/accounts` currently imports `gorm.io/gorm` / `database/sql`

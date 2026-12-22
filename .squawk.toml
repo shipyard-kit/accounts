@@ -1,5 +1,4 @@
-# Analyze-only Squawk configuration template for incremental PostgreSQL `*.up.sql` migrations.
-# Copy to repository root as `.squawk.toml` (e.g. `shipyard-kit/accounts`).
+# Analyze-only Squawk configuration for incremental PostgreSQL `*.up.sql` migrations in `shipyard-kit/accounts`.
 #
 # Scope policy:
 # - Run strictly against NEW / incremental `*.up.sql` migration files (e.g. via git diff).
