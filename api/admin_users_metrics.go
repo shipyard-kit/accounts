@@ -42,6 +42,8 @@ const (
 	// and being able to put money into an account are not the same level of
 	// trust, so they no longer share admin.settings.write.
 	permissionAdminBillingMoneyWrite = "admin.billing.money.write"
+	permissionXConnectZeroRead       = "xconnect.zero.read"
+	permissionXConnectZeroManage     = "xconnect.zero.manage"
 )
 
 var defaultOperatorPermissions = map[string]bool{

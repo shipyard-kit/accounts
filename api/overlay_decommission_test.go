@@ -11,7 +11,7 @@ import (
 	"account/internal/store"
 )
 
-func TestDisableLegacyOverlayRoutes(t *testing.T) {
+func TestLegacyOverlayRoutesRemovedByDefault(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	st := store.NewMemoryStore()
 	tokenService := auth.NewTokenService(auth.TokenConfig{
@@ -24,12 +24,12 @@ func TestDisableLegacyOverlayRoutes(t *testing.T) {
 	})
 
 	router := gin.New()
-	RegisterRoutes(router, WithStore(st), WithTokenService(tokenService), WithDisableLegacyOverlayRoutes(true))
+	RegisterRoutes(router, WithStore(st), WithTokenService(tokenService))
 
 	registered := make(map[string]bool)
 	for _, route := range router.Routes() {
 		if strings.HasPrefix(route.Path, "/api/overlay") || strings.HasPrefix(route.Path, "/api/internal/overlay") {
-			t.Fatalf("unexpected legacy overlay route registered when disabled: %s %s", route.Method, route.Path)
+			t.Fatalf("unexpected legacy overlay route registered: %s %s", route.Method, route.Path)
 		}
 		registered[route.Method+" "+route.Path] = true
 	}

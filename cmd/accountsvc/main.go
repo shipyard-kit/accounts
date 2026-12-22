@@ -36,7 +36,6 @@ import (
 	"account/internal/migrate"
 	"account/internal/model"
 	"account/internal/observability"
-	"account/internal/overlay"
 	"account/internal/service"
 	"account/internal/store"
 	"account/internal/tasksession"
@@ -1144,34 +1143,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	}
 
 	service.SetDB(gormDB)
-	enableLegacyOverlay := false
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ACCOUNTS_ENABLE_LEGACY_OVERLAY_ROUTES"))) {
-	case "1", "true", "yes", "on":
-		enableLegacyOverlay = true
-	}
-	var overlayService *overlay.Service
-	if enableLegacyOverlay {
-		overlayConfig, cfgErr := overlay.ConfigFromEnv()
-		if cfgErr != nil {
-			return cfgErr
-		}
-		overlayConfig.SchemaManaged = cfg.DatabaseRuntime.Managed()
-		overlayService, err = overlay.NewService(gormDB, overlayConfig)
-		if err != nil {
-			return err
-		}
-		overlayService.StartSessionCleanup(ctx, overlay.DefaultSessionCleanupInterval, overlay.DefaultEnrollmentRetention, func(deleted int64, cleanupErr error) {
-			if cleanupErr != nil {
-				logger.Warn("overlay enrollment session cleanup failed", "err", cleanupErr)
-				return
-			}
-			if deleted > 0 {
-				logger.Info("pruned expired overlay enrollment sessions", "deleted", deleted)
-			}
-		})
-	} else {
-		logger.Info("legacy overlay control-plane routes disabled; served by xconnect-controller")
-	}
+	logger.Info("legacy overlay control-plane routes removed; served by xconnect-controller")
 
 	if !cfg.DatabaseRuntime.Managed() {
 		// The root-account check below reads public.users. Bootstrap the core
@@ -1377,6 +1349,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 
 	enableLegacyAgentServer := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_AGENT_SERVER_ROUTES", true)
 	enableLegacyMarketingEmail := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_MARKETING_EMAIL_ROUTES", true)
+	enableLegacyTaskSessions := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_TASK_SESSION_ROUTES", true)
 	enableMarketingEmailWorker := envBoolDefault("ACCOUNTS_ENABLE_MARKETING_EMAIL_WORKER", true)
 	agentUsersCacheTTL := resolveAgentUsersCacheTTL()
 
@@ -1385,6 +1358,9 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	}
 	if !enableLegacyMarketingEmail {
 		logger.Info("legacy marketing email routes disabled")
+	}
+	if !enableLegacyTaskSessions {
+		logger.Info("legacy task-session routes disabled; served by task-session-orchestrator")
 	}
 
 	var agentRegistry *agentserver.Registry
@@ -1604,14 +1580,10 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 			return sqlDB.PingContext(probeCtx)
 		}))
 	}
-	if enableLegacyOverlay && overlayService != nil {
-		options = append(options, api.WithOverlayService(overlayService))
-	} else {
-		options = append(options, api.WithDisableLegacyOverlayRoutes(true))
-	}
 	options = append(options,
 		api.WithDisableLegacyAgentServerRoutes(!enableLegacyAgentServer),
 		api.WithDisableLegacyMarketingEmailRoutes(!enableLegacyMarketingEmail),
+		api.WithDisableLegacyTaskSessionRoutes(!enableLegacyTaskSessions),
 		api.WithAgentUsersCacheTTL(agentUsersCacheTTL),
 	)
 
@@ -1629,9 +1601,9 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 		options = append(options, api.WithEmailWorkerContext(ctx))
 	}
 	logger.Info("account decoupling flags",
-		"legacy_overlay", enableLegacyOverlay,
 		"legacy_agent_server", enableLegacyAgentServer,
 		"legacy_marketing_email", enableLegacyMarketingEmail,
+		"legacy_task_sessions", enableLegacyTaskSessions,
 		"marketing_email_worker", enableMarketingEmailWorker,
 		"agent_users_cache_ttl", agentUsersCacheTTL,
 	)
