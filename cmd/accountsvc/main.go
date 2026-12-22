@@ -77,12 +77,56 @@ func resolveSharedXWorkmateDomain() string {
 	return store.SharedTenantDomain()
 }
 
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func normalizeBridgeServerOrigin(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return ""
 	}
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
+}
+
+func managedSharedXWorkmateBridgeLocator() store.XWorkmateSecretLocator {
+	locator := store.XWorkmateSecretLocator{
+		ID:         strings.Join([]string{"managed", store.SharedXWorkmateTenantID, "", store.XWorkmateProfileScopeTenantShared, store.XWorkmateSecretLocatorTargetBridgeAuthToken}, "|"),
+		Provider:   store.XWorkmateSecretLocatorProviderVault,
+		SecretPath: fmt.Sprintf("xworkmate/tenants/%s/shared", store.SharedXWorkmateTenantID),
+		SecretKey:  store.XWorkmateSecretLocatorTargetBridgeAuthToken,
+		Target:     store.XWorkmateSecretLocatorTargetBridgeAuthToken,
+		Required:   true,
+	}
+	store.NormalizeXWorkmateSecretLocator(&locator)
+	return locator
+}
+
+func upsertXWorkmateSecretLocator(
+	locators []store.XWorkmateSecretLocator,
+	locator store.XWorkmateSecretLocator,
+) []store.XWorkmateSecretLocator {
+	next := make([]store.XWorkmateSecretLocator, 0, len(locators)+1)
+	replaced := false
+	for _, current := range locators {
+		store.NormalizeXWorkmateSecretLocator(&current)
+		if current.Target == locator.Target {
+			next = append(next, locator)
+			replaced = true
+			continue
+		}
+		next = append(next, current)
+	}
+	if !replaced {
+		next = append(next, locator)
+	}
+	return next
 }
 
 // ensureSharedXWorkmateProfile seeds the tenant-scoped Bridge endpoint once per
@@ -338,6 +382,87 @@ func ensureRootUser(ctx context.Context, st store.Store, logger *slog.Logger) er
 	}
 
 	return nil
+}
+
+func enforceRootProfile(user *store.User) bool {
+	if user == nil {
+		return false
+	}
+
+	changed := false
+	if strings.ToLower(strings.TrimSpace(user.Role)) != store.RoleRoot {
+		user.Role = store.RoleRoot
+		changed = true
+	}
+	if user.Level != store.LevelAdmin {
+		user.Level = store.LevelAdmin
+		changed = true
+	}
+	if !user.Active {
+		user.Active = true
+		changed = true
+	}
+	if !user.EmailVerified {
+		user.EmailVerified = true
+		changed = true
+	}
+	if !containsCaseInsensitive(user.Groups, "Admin") {
+		user.Groups = append(user.Groups, "Admin")
+		changed = true
+	}
+	if !containsExactValue(user.Permissions, "*") {
+		user.Permissions = append(user.Permissions, "*")
+		changed = true
+	}
+	return changed
+}
+
+func dropPermission(values []string, permission string) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == permission {
+			continue
+		}
+		result = append(result, value)
+	}
+	return result
+}
+
+func dropGroup(values []string, group string) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), group) {
+			continue
+		}
+		result = append(result, value)
+	}
+	return result
+}
+
+func containsCaseInsensitive(values []string, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsExactValue(values []string, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	for _, value := range values {
+		if strings.TrimSpace(value) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // applyRBACSchema also creates the core account tables used by Store. Keep
@@ -1808,6 +1933,15 @@ func resolveAgentUsersCacheTTL() time.Duration {
 		return parsed
 	}
 	return 15 * time.Second
+}
+
+func extractBearerToken(header string) string {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return ""
+	}
+	header = strings.TrimPrefix(header, "Bearer ")
+	return strings.TrimSpace(header)
 }
 
 func runAgentCleanup(ctx context.Context, st store.Store, logger *slog.Logger) {
