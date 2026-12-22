@@ -31,7 +31,6 @@ import (
 	"account/internal/agentproto"
 	"account/internal/agentserver"
 	"account/internal/auth"
-	"account/internal/overlay"
 	"account/internal/service"
 	"account/internal/store"
 	"account/internal/tasksession"
@@ -136,10 +135,9 @@ type handler struct {
 	xrayConfigRenderer                func(*store.User) (string, string, []string, error)
 	agentRegistry                     agentRegistry
 	agentManagedConfigPath            string
-	overlayService                    *overlay.Service
-	disableLegacyOverlayRoutes        bool
 	disableLegacyAgentServerRoutes    bool
 	disableLegacyMarketingEmailRoutes bool
+	disableLegacyTaskSessionRoutes    bool
 	agentUsersCacheTTL                time.Duration
 	agentUsersCacheMu                 sync.Mutex
 	agentUsersCache                   map[string]cachedAgentUsersEntry
@@ -422,23 +420,6 @@ func WithDBHealth(probe func(context.Context) error) Option {
 	}
 }
 
-// WithOverlayService configures the XConnect Zero control-plane service.
-// The service is deliberately opt-in so existing account deployments and
-// tests retain their current route surface until the database is provisioned.
-func WithOverlayService(service *overlay.Service) Option {
-	return func(h *handler) {
-		h.overlayService = service
-	}
-}
-
-// WithDisableLegacyOverlayRoutes disables the legacy Overlay control-plane
-// endpoints that have been split out into standalone xconnect-controller.
-func WithDisableLegacyOverlayRoutes(disabled bool) Option {
-	return func(h *handler) {
-		h.disableLegacyOverlayRoutes = disabled
-	}
-}
-
 // WithDisableLegacyAgentServerRoutes disables legacy Agent-Server node
 // control-plane endpoints once routed to external xconnect-controller / Workers.
 func WithDisableLegacyAgentServerRoutes(disabled bool) Option {
@@ -452,6 +433,14 @@ func WithDisableLegacyAgentServerRoutes(disabled bool) Option {
 func WithDisableLegacyMarketingEmailRoutes(disabled bool) Option {
 	return func(h *handler) {
 		h.disableLegacyMarketingEmailRoutes = disabled
+	}
+}
+
+// WithDisableLegacyTaskSessionRoutes disables legacy task-session and
+// task-scheduler endpoints once delegated to standalone task-session-orchestrator.
+func WithDisableLegacyTaskSessionRoutes(disabled bool) Option {
+	return func(h *handler) {
+		h.disableLegacyTaskSessionRoutes = disabled
 	}
 }
 
@@ -790,48 +779,50 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 
 	authProtected.GET("/users", h.listUsers)
 
-	// Shared task-session control plane. This is intentionally outside
-	// /api/auth so Web and Desktop clients can share one stable resource path.
-	taskProtected := r.Group("/api/task-sessions")
-	if h.tokenService != nil {
-		taskProtected.Use(h.tokenService.AuthMiddleware())
-		taskProtected.Use(auth.RequireActiveUser(h.store))
-	}
-	taskProtected.POST("", h.createTaskSession)
-	taskProtected.GET("/:sessionID", h.getTaskSession)
-	taskProtected.POST("/:sessionID/events", h.appendTaskSessionEvent)
+	if !h.disableLegacyTaskSessionRoutes {
+		// Shared task-session control plane. This is intentionally outside
+		// /api/auth so Web and Desktop clients can share one stable resource path.
+		taskProtected := r.Group("/api/task-sessions")
+		if h.tokenService != nil {
+			taskProtected.Use(h.tokenService.AuthMiddleware())
+			taskProtected.Use(auth.RequireActiveUser(h.store))
+		}
+		taskProtected.POST("", h.createTaskSession)
+		taskProtected.GET("/:sessionID", h.getTaskSession)
+		taskProtected.POST("/:sessionID/events", h.appendTaskSessionEvent)
 
-	// Accounts is the durable owner of shared XWorkmate sessions. Bridge stays
-	// stateless and consumes this user-scoped facade instead of owning a second
-	// session database.
-	taskV1 := r.Group("/api/v1")
-	taskV1.Use(func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		c.Next()
-	})
-	if h.tokenService != nil {
-		taskV1.Use(h.tokenService.AuthMiddleware())
-		taskV1.Use(auth.RequireActiveUser(h.store))
-	}
-	taskV1.GET("/namespaces", h.listTaskNamespacesV1)
-	taskV1.GET("/namespaces/:namespaceID/sessions", h.listTaskSessionsV1)
-	taskV1.POST("/namespaces/:namespaceID/sessions", h.createTaskSessionV1)
-	taskV1.GET("/sessions/:sessionID", h.getTaskSessionV1)
-	taskV1.GET("/sessions/:sessionID/events", h.listTaskSessionEventsV1)
-	taskV1.POST("/sessions/:sessionID/messages", h.appendTaskSessionMessageV1)
-	taskV1.POST("/sessions/:sessionID/runs/:runID/cancel", h.cancelTaskRunV1)
+		// Accounts is the durable owner of shared XWorkmate sessions. Bridge stays
+		// stateless and consumes this user-scoped facade instead of owning a second
+		// session database.
+		taskV1 := r.Group("/api/v1")
+		taskV1.Use(func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			c.Next()
+		})
+		if h.tokenService != nil {
+			taskV1.Use(h.tokenService.AuthMiddleware())
+			taskV1.Use(auth.RequireActiveUser(h.store))
+		}
+		taskV1.GET("/namespaces", h.listTaskNamespacesV1)
+		taskV1.GET("/namespaces/:namespaceID/sessions", h.listTaskSessionsV1)
+		taskV1.POST("/namespaces/:namespaceID/sessions", h.createTaskSessionV1)
+		taskV1.GET("/sessions/:sessionID", h.getTaskSessionV1)
+		taskV1.GET("/sessions/:sessionID/events", h.listTaskSessionEventsV1)
+		taskV1.POST("/sessions/:sessionID/messages", h.appendTaskSessionMessageV1)
+		taskV1.POST("/sessions/:sessionID/runs/:runID/cancel", h.cancelTaskRunV1)
 
-	// Task scheduler for the orchestrator worker: its own credential and
-	// account allowlist, separate from the general internal service token.
-	scheduler := r.Group("/api/internal/task-scheduler")
-	scheduler.Use(func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		c.Next()
-	})
-	scheduler.Use(taskSchedulerAuth())
-	scheduler.POST("/claim", h.claimTaskRun)
-	scheduler.POST("/runs/:runID/renew", h.renewTaskRunLease)
-	scheduler.POST("/runs/:runID/events", h.appendTaskRunEvent)
+		// Task scheduler for the orchestrator worker: its own credential and
+		// account allowlist, separate from the general internal service token.
+		scheduler := r.Group("/api/internal/task-scheduler")
+		scheduler.Use(func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			c.Next()
+		})
+		scheduler.Use(taskSchedulerAuth())
+		scheduler.POST("/claim", h.claimTaskRun)
+		scheduler.POST("/runs/:runID/renew", h.renewTaskRunLease)
+		scheduler.POST("/runs/:runID/events", h.appendTaskRunEvent)
+	}
 
 	// Internal routes for service-to-service reads.
 	internalGroup := r.Group("/api/internal")
@@ -855,13 +846,6 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	if !h.disableLegacyAgentServerRoutes {
 		internalGroup.POST("/nodes/heartbeat", h.internalNodeHeartbeat)
 	}
-	if !h.disableLegacyOverlayRoutes {
-		internalGroup.POST("/overlay/nodes/heartbeat", h.internalOverlayNodeHeartbeat)
-		if h.overlayService != nil {
-			internalGroup.POST("/overlay/networks/bootstrap", h.overlayInternalBootstrap)
-			internalGroup.POST("/overlay/gateways/reconcile-stable-owner", h.overlayInternalReconcileStableGateway)
-		}
-	}
 
 	r.POST("/api/admin/migration/authorize", h.authorizeMigration)
 
@@ -877,15 +861,6 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	// read migrated users without bypassing the normal admin permission check.
 	apiGroup.GET("/users", h.listUsers)
 	registerAdminRoutes(apiGroup, h)
-
-	if !h.disableLegacyOverlayRoutes {
-		overlayGroup := r.Group("/api/overlay")
-		if h.tokenService != nil {
-			overlayGroup.Use(h.tokenService.AuthMiddleware())
-			overlayGroup.Use(auth.RequireActiveUser(h.store))
-		}
-		h.registerOverlayRoutes(overlayGroup)
-	}
 
 	if !h.disableLegacyAgentServerRoutes {
 		// Canonical user-facing agent routes.
@@ -917,10 +892,6 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		agentGroup.GET("/nodes", h.listAgentNodes)
 	}
 
-	if !h.disableLegacyOverlayRoutes {
-		h.registerOverlayV1Routes(r)
-		h.registerOverlayAdminRoutes(r)
-	}
 	h.startEmailWorker()
 }
 

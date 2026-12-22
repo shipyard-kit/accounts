@@ -157,3 +157,45 @@ func TestAgentUsersCacheTTL(t *testing.T) {
 		t.Fatalf("expected fresh revision with 2 clients, got %q (len %d)", rev3, len(c3))
 	}
 }
+
+func TestDisableLegacyTaskSessionRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	st := store.NewMemoryStore()
+	tokens := auth.NewTokenService(auth.TokenConfig{
+		PublicToken:   "public-token",
+		AccessSecret:  "access-secret",
+		RefreshSecret: "refresh-secret",
+		AccessExpiry:  time.Hour,
+		RefreshExpiry: 24 * time.Hour,
+		Store:         st,
+	})
+	RegisterRoutes(r, WithStore(st), WithTokenService(tokens), WithDisableLegacyTaskSessionRoutes(true))
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/task-sessions"},
+		{http.MethodGet, "/api/v1/namespaces"},
+		{http.MethodGet, "/api/v1/sessions/s1"},
+		{http.MethodPost, "/api/internal/task-scheduler/claim"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, want 404 when disabled", tc.method, tc.path, w.Code)
+		}
+	}
+
+	for _, path := range []string{"/.well-known/jwks.json", "/api/billing/plans"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, w.Code)
+		}
+	}
+}
