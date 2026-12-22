@@ -179,6 +179,7 @@ func (h *handler) reconcileAccessLocked(ctx context.Context, user *store.User, n
 		return err
 	}
 	// Persist expiry even when an active website grant short-circuits access checks.
+	hasActiveApple := false
 	for i := range subs {
 		s := &subs[i]
 		if s.Provider == "apple" && s.Status == "active" && !now.Before(subscriptionMetaTime(s.Meta, "expiresAt")) {
@@ -186,9 +187,11 @@ func (h *handler) reconcileAccessLocked(ctx context.Context, user *store.User, n
 			if err := h.store.UpsertSubscription(ctx, s); err != nil {
 				return err
 			}
+		} else if appleActive(s, now) {
+			hasActiveApple = true
 		}
 	}
-	if !subscriptionValidityActive(user, now) {
+	if hasActiveApple || !subscriptionValidityActive(user, now) {
 		if handled, err := h.projectChannels(ctx, user.ID, subs, now); handled || err != nil {
 			return err
 		}
@@ -278,14 +281,17 @@ func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now
 			}
 		}
 	}
+	// An active paid Apple IAP subscription must be granted even when the user
+	// also carries a manual subscription_valid_until grant. Manual validity
+	// still prevents downgrading expired records when no Apple grant applies.
+	if current != nil {
+		return h.grantApple(ctx, current)
+	}
 	// A current manual validity grant outranks an expired Stripe record. The
 	// billing profile and quota rows are projections; they never establish
 	// entitlement on their own.
 	if subscriptionValidityActive(user, now) {
 		return nil
-	}
-	if current != nil {
-		return h.grantApple(ctx, current)
 	}
 	if !shouldDowngrade {
 		return nil
