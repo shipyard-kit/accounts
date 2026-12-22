@@ -168,16 +168,3 @@ func (h *handler) validateBillingModeCheckout(ctx context.Context, userID string
 	}
 	return nil
 }
-
-// isDuplicateKeyError remains for older call sites which still insert ledger
-// rows directly; top-up crediting uses the atomic store operation above.
-func isDuplicateKeyError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, store.ErrDuplicateLedgerEntry) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "duplicate key") || strings.Contains(msg, "unique constraint") || strings.Contains(msg, "already exists")
-}

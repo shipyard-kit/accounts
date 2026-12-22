@@ -176,15 +176,6 @@ func (h *handler) recordStripeRefund(ctx context.Context, refund *stripeRefund) 
 	return errors.New("refunded invoice has no matching local subscription")
 }
 
-// reconcileProcessedStripeRefund repairs the access postcondition for a
-// verified full refund after a prior webhook attempt was already acknowledged.
-// It requires a complete local refund ledger, a matching local
-// payment-to-subscription link, and Stripe's current subscription still
-// pointing at that refunded invoice before changing access.
-func (h *handler) reconcileProcessedStripeRefund(ctx context.Context, event stripeEvent) error {
-	return h.reconcileProcessedStripeRefundWithClient(ctx, nil, event)
-}
-
 func (h *handler) reconcileProcessedStripeRefundWithClient(ctx context.Context, client *stripeClient, event stripeEvent) error {
 	if client == nil {
 		client, _ = h.stripeClientForProfile("")

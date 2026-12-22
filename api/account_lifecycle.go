@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -174,20 +173,4 @@ func (h *handler) reactivateAccount(c *gin.Context) {
 	}
 	h.setSessionCookie(c, token, expiresAt)
 	c.JSON(http.StatusOK, gin.H{"message": "account reactivated", "token": token, "expiresAt": expiresAt.UTC(), "user": sanitizeUser(user, nil)})
-}
-
-func (h *handler) hasActiveSubscription(ctx context.Context, userID string) (bool, error) {
-	subscriptions, err := h.store.ListSubscriptionsByUser(ctx, userID)
-	if err != nil {
-		if errors.Is(err, store.ErrUserNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	for _, subscription := range subscriptions {
-		if subscription.Status == "active" || subscription.Status == "trialing" || subscription.Status == "past_due" {
-			return true, nil
-		}
-	}
-	return false, nil
 }

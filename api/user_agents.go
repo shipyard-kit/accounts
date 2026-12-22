@@ -459,25 +459,6 @@ func nodeNameForHost(host string) string {
 	return strings.ToLower(h)
 }
 
-// countryCodeForHost extracts a two-letter country code from the host's
-// subdomain prefix. For example "jp-xhttp.svc.plus" yields "JP",
-// "us-east.example.com" yields "US".
-func countryCodeForHost(host string) string {
-	prefix := host
-	if idx := strings.Index(prefix, "."); idx > 0 {
-		prefix = prefix[:idx]
-	}
-	// Take the part before the first dash: "jp-xhttp" -> "jp"
-	if idx := strings.Index(prefix, "-"); idx > 0 {
-		prefix = prefix[:idx]
-	}
-	prefix = strings.TrimSpace(prefix)
-	if len(prefix) == 2 {
-		return strings.ToUpper(prefix)
-	}
-	return ""
-}
-
 func renderVLESSURIScheme(tpl string, values map[string]string) string {
 	rendered := strings.TrimSpace(tpl)
 	if rendered == "" {

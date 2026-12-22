@@ -159,10 +159,6 @@ func (h *handler) requireAdminPermission(c *gin.Context, permission string) (*st
 	return nil, false
 }
 
-func (h *handler) requireAdminOrOperator(c *gin.Context) (*store.User, bool) {
-	return h.requireAdminPermission(c, "")
-}
-
 func (h *handler) operatorPermissionAllowed(c *gin.Context, permission string) bool {
 	defaultAllowed := defaultOperatorPermissions[permission]
 	settings, err := service.GetAdminSettings(c.Request.Context())

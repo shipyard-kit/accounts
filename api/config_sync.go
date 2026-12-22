@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -389,26 +388,6 @@ func renderNetworkXrayConfig(user *store.User, domain string) (string, string, [
 	}
 	sum := sha256.Sum256(buf)
 	return string(buf), hex.EncodeToString(sum[:]), []string{}, nil
-}
-
-// A team snapshot is a client configuration, with the sole proxy outbound
-// targeting an authorized team entry. It must never render the server template.
-func renderDedicatedClientConfig(user *store.User, host, path string) (string, string, []string, error) {
-	config := map[string]any{
-		"log":      map[string]any{"loglevel": "warning"},
-		"inbounds": []any{map[string]any{"listen": "127.0.0.1", "port": 1080, "protocol": "socks", "settings": map[string]any{"udp": true}}},
-		"outbounds": []any{map[string]any{
-			"tag": "proxy", "protocol": "vless",
-			"settings":       map[string]any{"vnext": []any{map[string]any{"address": host, "port": envIntOrDefault("XRAY_XHTTP_PORT", defaultXHTTPPort), "users": []any{map[string]any{"id": user.ProxyUUID, "encryption": "none"}}}}},
-			"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "tlsSettings": map[string]any{"serverName": host, "fingerprint": defaultTLSFP}, "xhttpSettings": map[string]any{"path": path, "mode": envOrDefault("XRAY_XHTTP_MODE", defaultXHTTPMode)}},
-		}},
-	}
-	buf, err := json.Marshal(config)
-	if err != nil {
-		return "", "", nil, err
-	}
-	digest := sha256.Sum256(buf)
-	return string(buf), hex.EncodeToString(digest[:]), []string{}, nil
 }
 
 func extractHostFromPublicURL(raw string) string {

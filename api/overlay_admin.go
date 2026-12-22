@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -650,8 +649,4 @@ func respondOverlayAdminError(c *gin.Context, err error) {
 		status, code, message = http.StatusConflict, "conflict", "XConnect Zero stable Gateway identity is ambiguous"
 	}
 	respondError(c, status, code, message)
-}
-
-func overlayJoinURI(controllerURL, token string) string {
-	return "xconnect://join/" + token + "?controller=" + url.QueryEscape(strings.TrimRight(controllerURL, "/"))
 }
