@@ -1,6 +1,5 @@
-# Analyze-only jscpd copy-paste / duplication detection template.
-# Copy to repository root as `.jscpd.yaml` (or pass via `--config`).
-# Used in Phase 2 across TypeScript/Next.js and Go services to feed the 90-day Churn hotspot score:
+# Analyze-only jscpd copy-paste / duplication detection configuration for `shipyard-kit/accounts`.
+# Feeds the weekly 90-day Churn hotspot score:
 #   score = log2(1 + commits_90d) * (1 + cognitive_complexity / 20 + duplicated_lines / 50)
 
 minLines: 10
@@ -43,12 +42,5 @@ ignore:
   - "**/coverage/**"
   - "**/.audit-reports/**"
 
-# Optional per-repo format filter override in CI:
-#   TypeScript / Next.js: --format typescript,tsx,javascript,jsx
-#   Go services:          --format go
 format:
-  - typescript
-  - tsx
-  - javascript
-  - jsx
   - go

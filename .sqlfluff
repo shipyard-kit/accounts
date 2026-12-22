@@ -1,13 +1,11 @@
-; Analyze-only SQLFluff configuration template for PostgreSQL repositories.
-; Copy to repository root as `.sqlfluff` (e.g. `shipyard-kit/accounts`).
+; Analyze-only SQLFluff configuration for `shipyard-kit/accounts` (PostgreSQL).
 ;
 ; IMPORTANT — Report-only debt mode:
 ; - NEVER run `sqlfluff fix` or bulk-reformat historical migrations (`sql/migrations/*.up.sql`
 ;   or legacy timestamped scripts in `sql/`). Rewriting applied migrations invalidates checksums
 ;   and destroys git blame history.
-; - Run `sqlfluff lint --format json` strictly on changed/incremental `*.up.sql` files or
-;   new schema definitions in read-only audit mode.
-; - Excludes `sql/migrations/tests/` and `sql/init/` per Phase 3 onboarding rules.
+; - Run `sqlfluff lint --format json` strictly in read-only audit mode.
+; - Path exclusions (`sql/migrations/tests/`, `sql/init/`) are enforced via `.sqlfluffignore`.
 
 [sqlfluff]
 dialect = postgres

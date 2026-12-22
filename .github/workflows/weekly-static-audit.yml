@@ -1,18 +1,6 @@
-# Weekly analyze-only static audit caller template for Go service repositories.
-# Copy to `.github/workflows/weekly-static-audit.yml` in the target repo
-# (e.g. `shipyard-kit/accounts`, `shipyard-kit/xconnect-controller`, `shipyard-kit/billing-service`,
-# `shipyard-kit/content-service`).
-#
-# Before enabling:
-# 1. Non-core analyze-only weekly audit workflows track `@main` of `shipyard-kit/.github`.
-# 2. Copy `static-analysis/templates/configs/golangci.yml` -> `.golangci.yml` and
-#    `jscpd.yaml` -> `.jscpd.yaml` (adjust module path in `depguard` rules).
-# 3. For `shipyard-kit/accounts` Phase 3 SQL debt checks, copy `sqlfluff.ini` -> `.sqlfluff`
-#    and `squawk.toml` -> `.squawk.toml`, then set `enable_sqlfluff: true` and
-#    `enable_squawk: true` (scoped to incremental `*.up.sql` only; never rewrite history).
-# 4. History note: `fetch_days: 95` fetches enough git history for 90-day churn ranking
-#    (equivalent to `fetch-depth: 0` or a 95-day shallow clone).
-#    Analyze-only: never modifies source files, migrations, or branches.
+# Weekly analyze-only static audit caller for `shipyard-kit/accounts` (Go + PostgreSQL migrations).
+# Non-core analyze-only weekly audit workflows track `@main` of `shipyard-kit/.github`.
+# Analyze-only: never modifies source files, migrations, or branches.
 
 name: Weekly Static Audit (Go Service)
 
@@ -51,10 +39,7 @@ jobs:
       enable_jscpd: true
       enable_depcruise: false
       enable_opengrep: true
-      go_version: "1.25.1"
-      # Enable SQL flags in Phase 3 for repos with PostgreSQL migrations (e.g. accounts):
-      #   sqlfluff: report-only debt mode (exclude sql/migrations/tests/ and sql/init/)
-      #   squawk:   incremental *.up.sql only
+      # SQL checks in report-only debt mode (sql/migrations/tests/ and sql/init/ excluded via .sqlfluffignore and reusable workflow).
       enable_sqlfluff: true
       enable_squawk: true
       enable_kubelinter: false
