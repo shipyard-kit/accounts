@@ -671,6 +671,14 @@ func ackResponse(record AckRecord, duplicate bool) SignedConfigAckResponse {
 	return SignedConfigAckResponse{Acked: true, Duplicate: duplicate, Ack: SignedConfigAck{DeviceID: record.DeviceID, ConfigID: record.ConfigID, Generation: record.Generation, AppliedAt: record.AppliedAt.UTC(), ReceivedAt: record.ReceivedAt.UTC()}}
 }
 
+func (r *Repository) ackUser(ctx context.Context, request SignedConfigAckRequest, userID string, network NetworkRecord, now time.Time) (SignedConfigAckResponse, error) {
+	device, _, err := r.userDevice(ctx, userID, request.DeviceID)
+	if err != nil {
+		return SignedConfigAckResponse{}, err
+	}
+	return r.ack(ctx, request, device, network, now)
+}
+
 // Membership changes advance the signed snapshot and keep an existing ACL
 // artifact bound to that generation, without changing its rules.
 func advanceNetworkGeneration(tx *gorm.DB, network *NetworkRecord) error {
