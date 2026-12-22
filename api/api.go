@@ -129,6 +129,7 @@ type handler struct {
 	tokenService                      *auth.TokenService
 	oauthProviders                    map[string]auth.OAuthProvider
 	appleNativeVerifier               *oidc.IDTokenVerifier
+	googleNativeVerifier              *oidc.IDTokenVerifier
 	oauthFrontendURL                  string
 	publicURL                         string
 	xworkmateVaultService             xworkmateVaultService
@@ -338,6 +339,14 @@ func WithOAuthProviders(providers map[string]auth.OAuthProvider) Option {
 func WithAppleNativeVerifier(verifier *oidc.IDTokenVerifier) Option {
 	return func(h *handler) {
 		h.appleNativeVerifier = verifier
+	}
+}
+
+// WithGoogleNativeVerifier configures the OIDC ID token verifier for native
+// Sign in with Google authentication (e.g. Android Credential Manager).
+func WithGoogleNativeVerifier(verifier *oidc.IDTokenVerifier) Option {
+	return func(h *handler) {
+		h.googleNativeVerifier = verifier
 	}
 }
 
@@ -588,6 +597,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authGroup.GET("/oauth/callback/:provider", h.oauthCallback)
 	authGroup.POST("/oauth/callback/:provider", h.oauthCallback)
 	authGroup.POST("/oauth/apple/native", h.appleNativeLogin)
+	authGroup.POST("/oauth/google/native", h.googleNativeLogin)
 
 	// Token refresh endpoint - generates new access token using refresh token
 	authGroup.POST("/token/refresh", h.refreshToken)

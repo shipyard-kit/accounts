@@ -5,6 +5,8 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"strings"
 	"testing"
@@ -68,5 +70,195 @@ func TestGoogleOIDCVerifiesIdentity(t *testing.T) {
 	}
 	if _, err := provider.FetchProfileWithState(context.Background(), &oauth2.Token{}, state); err == nil {
 		t.Fatal("accepted token response missing ID token")
+	}
+}
+
+func TestVerifyGoogleNativeIDToken(t *testing.T) {
+	const clientID = " web-google-client.apps.googleusercontent.com "
+	const trimmedClientID = "web-google-client.apps.googleusercontent.com"
+	const androidClientID = "android-google-client.apps.googleusercontent.com"
+	const issuer = "https://accounts.google.com"
+	const rawNonce = "native-raw-nonce-123"
+	nonceSum := sha256.Sum256([]byte(rawNonce))
+	hashedNonce := hex.EncodeToString(nonceSum[:])
+
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: private}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := NewGoogleProvider(clientID, "fixture", "https://accounts.example.invalid/callback")
+	if got := provider.ClientID(); got != trimmedClientID {
+		t.Fatalf("ClientID() = %q, want %q", got, trimmedClientID)
+	}
+	provider.verifier = oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&private.PublicKey}}, &oidc.Config{ClientID: trimmedClientID})
+
+	sign := func(claims map[string]any) string {
+		t.Helper()
+		raw, err := jwt.Signed(signer).Claims(claims).Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	now := time.Now()
+	cases := []struct {
+		name        string
+		rawNonce    string
+		allowedAZPs []string
+		claims      map[string]any
+		wantErr     bool
+	}{
+		{
+			name:     "valid single audience and sha256 nonce",
+			rawNonce: rawNonce,
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid", "name": "Android User",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+		},
+		{
+			name:     "bad nonce",
+			rawNonce: "wrong-nonce",
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "missing nonce",
+			rawNonce: "",
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "whitespace nonce",
+			rawNonce: "   ",
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "wrong audience",
+			rawNonce: rawNonce,
+			claims: map[string]any{
+				"iss": issuer, "aud": "other-client", "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "multi audience rejected without allowedAZPs",
+			rawNonce: rawNonce,
+			claims: map[string]any{
+				"iss": issuer, "aud": []string{trimmedClientID, androidClientID}, "azp": androidClientID,
+				"sub": "google-native-sub-1", "nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "unverified email",
+			rawNonce: rawNonce,
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": false, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "future iat",
+			rawNonce: rawNonce,
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Add(5 * time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "missing iat",
+			rawNonce: rawNonce,
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "sub": "google-native-sub-1",
+				"nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:        "allowed azp match",
+			rawNonce:    rawNonce,
+			allowedAZPs: []string{androidClientID, trimmedClientID},
+			claims: map[string]any{
+				"iss": issuer, "aud": []string{trimmedClientID, androidClientID}, "azp": androidClientID,
+				"sub": "google-native-sub-1", "nonce": hashedNonce, "email": "android@example.invalid",
+				"name": "Android User", "email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+		},
+		{
+			name:        "allowed azp mismatch",
+			rawNonce:    rawNonce,
+			allowedAZPs: []string{androidClientID},
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID, "azp": "rogue-client",
+				"sub": "google-native-sub-1", "nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+		{
+			name:        "missing azp rejected when allowedAZPs configured",
+			rawNonce:    rawNonce,
+			allowedAZPs: []string{androidClientID},
+			claims: map[string]any{
+				"iss": issuer, "aud": trimmedClientID,
+				"sub": "google-native-sub-1", "nonce": hashedNonce, "email": "android@example.invalid",
+				"email_verified": true, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			token := sign(tc.claims)
+			profile, err := provider.VerifyNativeIDToken(context.Background(), token, tc.rawNonce, tc.allowedAZPs)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got profile=%+v", profile)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if profile.ID != "google-native-sub-1" || profile.Email != "android@example.invalid" || profile.Name != "Android User" || !profile.Verified {
+				t.Fatalf("unexpected profile: %+v", profile)
+			}
+		})
+	}
+
+	if _, err := VerifyGoogleNativeIDToken(context.Background(), nil, "tok", rawNonce, nil); err == nil {
+		t.Fatal("expected error for nil verifier")
+	}
+	if _, err := provider.VerifyNativeIDToken(context.Background(), "  ", rawNonce, nil); err == nil {
+		t.Fatal("expected error for empty ID token")
 	}
 }

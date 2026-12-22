@@ -84,6 +84,35 @@ func TestMobileOAuthAvailabilityAndParameterValidation(t *testing.T) {
 	if err := json.Unmarshal(avail.Body.Bytes(), &payload); err != nil || payload["mobileOAuth"] != "S256" || payload["loopback"] != true {
 		t.Fatalf("unexpected availability body: %s", avail.Body.String())
 	}
+	if _, hasNative := payload["nativeClientId"]; hasNative {
+		t.Fatalf("did not expect nativeClientId when unconfigured: %s", avail.Body.String())
+	}
+
+	// GOOGLE_CLIENT_ID env var advertises nativeClientId when provider lacks ClientID().
+	t.Setenv("GOOGLE_CLIENT_ID", "env-google-client.apps.googleusercontent.com")
+	envAvail := get("/api/auth/oauth/mobile/google?availability=1")
+	if envAvail.Code != http.StatusOK {
+		t.Fatalf("env google availability: got %d %s", envAvail.Code, envAvail.Body.String())
+	}
+	var envPayload map[string]any
+	if err := json.Unmarshal(envAvail.Body.Bytes(), &envPayload); err != nil || envPayload["nativeClientId"] != "env-google-client.apps.googleusercontent.com" {
+		t.Fatalf("expected env nativeClientId, got %s", envAvail.Body.String())
+	}
+
+	// Provider ClientID() takes precedence over GOOGLE_CLIENT_ID env var.
+	gpRouter := gin.New()
+	RegisterRoutes(gpRouter, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": auth.NewGoogleProvider("provider-google-client.apps.googleusercontent.com", "secret", "https://accounts.example.invalid/callback"),
+	}))
+	gpAvail := httptest.NewRecorder()
+	gpRouter.ServeHTTP(gpAvail, httptest.NewRequest(http.MethodGet, "/api/auth/oauth/mobile/google?availability=1", nil))
+	if gpAvail.Code != http.StatusOK {
+		t.Fatalf("provider google availability: got %d %s", gpAvail.Code, gpAvail.Body.String())
+	}
+	var gpPayload map[string]any
+	if err := json.Unmarshal(gpAvail.Body.Bytes(), &gpPayload); err != nil || gpPayload["nativeClientId"] != "provider-google-client.apps.googleusercontent.com" {
+		t.Fatalf("expected provider nativeClientId, got %s", gpAvail.Body.String())
+	}
 
 	// Configured apple advertises S256 and loopback while unknown providers still return 404.
 	appleRouter := gin.New()
@@ -887,5 +916,276 @@ func TestMobileOAuthDesktopLoopbackRedirect(t *testing.T) {
 	router.ServeHTTP(tamperedRec, tamperedReq)
 	if tamperedRec.Code != http.StatusBadRequest || !strings.Contains(tamperedRec.Body.String(), "invalid_oauth_state") {
 		t.Fatalf("tampered LoopbackPort callback: got %d %s, want 400 invalid_oauth_state", tamperedRec.Code, tamperedRec.Body.String())
+	}
+}
+
+func TestGoogleNativeLoginFlowAndGuards(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "isolated.example.invalid")
+
+	const googleIssuer = "https://accounts.google.com"
+	const webClientID = "web-google-client.apps.googleusercontent.com"
+	const androidClientID = "android-google-client.apps.googleusercontent.com"
+
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	mail := &testEmailSender{}
+
+	// 1. Returns 503 google_oauth_unavailable when neither verifier nor GoogleProvider is configured.
+	unconfiguredRouter := gin.New()
+	RegisterRoutes(unconfiguredRouter, WithStore(st))
+	unconfReq := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/google/native", strings.NewReader(`{"idToken":"abc","nonce":"n"}`))
+	unconfReq.Header.Set("Content-Type", "application/json")
+	unconfRec := httptest.NewRecorder()
+	unconfiguredRouter.ServeHTTP(unconfRec, unconfReq)
+	if unconfRec.Code != http.StatusServiceUnavailable || !strings.Contains(unconfRec.Body.String(), "google_oauth_unavailable") {
+		t.Fatalf("unconfigured google native: got %d %s, want 503 google_oauth_unavailable", unconfRec.Code, unconfRec.Body.String())
+	}
+
+	idKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := oidc.NewVerifier(
+		googleIssuer,
+		&oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&idKey.PublicKey}},
+		&oidc.Config{ClientID: webClientID},
+	)
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithEmailSender(mail), WithEmailVerification(false), WithGoogleNativeVerifier(verifier))
+
+	postNative := func(body map[string]string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/google/native", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	now := time.Now().UTC()
+	makeToken := func(aud any, sub, email, name, nonce string, verified bool, extra map[string]any) string {
+		claims := map[string]any{
+			"iss":            googleIssuer,
+			"aud":            aud,
+			"sub":            sub,
+			"nonce":          sha256HexForTest(nonce),
+			"email":          email,
+			"name":           name,
+			"email_verified": verified,
+			"iat":            now.Unix(),
+			"exp":            now.Add(time.Hour).Unix(),
+		}
+		for k, v := range extra {
+			claims[k] = v
+		}
+		return signAppleIDTokenForTest(t, idKey, claims)
+	}
+
+	// 2. Missing idToken -> 400 invalid_request; bad nonce / wrong aud / unverified email -> 401 invalid_google_token.
+	missingRec := postNative(map[string]string{"nonce": "n1"})
+	if missingRec.Code != http.StatusBadRequest || !strings.Contains(missingRec.Body.String(), "invalid_request") {
+		t.Fatalf("missing idToken: got %d %s", missingRec.Code, missingRec.Body.String())
+	}
+	if missingRec.Header().Get("Cache-Control") != "no-store" || missingRec.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("expected no-store and no-referrer headers, got %v", missingRec.Header())
+	}
+
+	badNonceRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, "g-bad-nonce", "bad@example.invalid", "Bad", "expected-nonce", true, nil),
+		"nonce":   "different-nonce",
+	})
+	if badNonceRec.Code != http.StatusUnauthorized || !strings.Contains(badNonceRec.Body.String(), "invalid_google_token") {
+		t.Fatalf("bad nonce: got %d %s, want 401 invalid_google_token", badNonceRec.Code, badNonceRec.Body.String())
+	}
+
+	wrongAudRec := postNative(map[string]string{
+		"idToken": makeToken("other-client", "g-bad-aud", "bad@example.invalid", "Bad", "n-aud", true, nil),
+		"nonce":   "n-aud",
+	})
+	if wrongAudRec.Code != http.StatusUnauthorized || !strings.Contains(wrongAudRec.Body.String(), "invalid_google_token") {
+		t.Fatalf("wrong aud: got %d %s, want 401 invalid_google_token", wrongAudRec.Code, wrongAudRec.Body.String())
+	}
+
+	unverifiedEmailClaimRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, "g-unv-claim", "unvclaim@example.invalid", "Unv", "n-unv", false, nil),
+		"nonce":   "n-unv",
+	})
+	if unverifiedEmailClaimRec.Code != http.StatusUnauthorized || !strings.Contains(unverifiedEmailClaimRec.Body.String(), "invalid_google_token") {
+		t.Fatalf("unverified email claim: got %d %s, want 401 invalid_google_token", unverifiedEmailClaimRec.Code, unverifiedEmailClaimRec.Body.String())
+	}
+
+	// 3. New user requires 6-digit email OTP enrollment before local account creation.
+	newNonce := uuid.NewString()
+	newEmail := "new-google-native@example.invalid"
+	newSub := "google-native-sub-new"
+	enrollRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, newSub, newEmail, "Native Google User", newNonce, true, nil),
+		"nonce":   newNonce,
+	})
+	if enrollRec.Code != http.StatusOK {
+		t.Fatalf("new user enrollment: got %d %s", enrollRec.Code, enrollRec.Body.String())
+	}
+	var pending map[string]any
+	if err := json.Unmarshal(enrollRec.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	enrollmentToken, _ := pending["enrollmentToken"].(string)
+	if pending["requiresEmailBinding"] != true || enrollmentToken == "" || pending["email"] != newEmail {
+		t.Fatalf("unexpected pending enrollment response: %s", enrollRec.Body.String())
+	}
+	if _, err := st.GetUserByEmail(ctx, newEmail); !errors.Is(err, store.ErrUserNotFound) {
+		t.Fatalf("user created before OTP verification: %v", err)
+	}
+
+	postOAuthExchange(t, router, map[string]string{"action": "send_email", "enrollment_token": enrollmentToken}, "", http.StatusOK)
+	msg, ok := mail.last()
+	if !ok || len(msg.To) != 1 || msg.To[0] != newEmail {
+		t.Fatal("OTP email not delivered to new Google native user")
+	}
+	otp := extractVerificationCodeFromMessage(t, msg)
+	confirmResp := postOAuthExchange(t, router, map[string]string{"action": "confirm_email", "enrollment_token": enrollmentToken, "code": otp}, "", http.StatusOK)
+	if confirmResp["token"] == nil {
+		t.Fatalf("expected session token after OTP, got %+v", confirmResp)
+	}
+	created, err := st.GetUserByEmail(ctx, newEmail)
+	if err != nil || !created.EmailVerified || created.Name != "Native Google User" {
+		t.Fatalf("unexpected created user: %+v err=%v", created, err)
+	}
+	linkedID, err := st.GetOAuthIdentityUserID(ctx, "google", newSub)
+	if err != nil || linkedID != created.ID {
+		t.Fatalf("expected google identity linked to %s, got %q err=%v", created.ID, linkedID, err)
+	}
+
+	// 4. Returning sub resolves to same user.ID even when email changes.
+	retNonce := uuid.NewString()
+	retRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, newSub, "renamed-google-native@example.invalid", "Renamed", retNonce, true, nil),
+		"nonce":   retNonce,
+	})
+	if retRec.Code != http.StatusOK {
+		t.Fatalf("returning sub login: got %d %s", retRec.Code, retRec.Body.String())
+	}
+	var retResp map[string]any
+	if err := json.Unmarshal(retRec.Body.Bytes(), &retResp); err != nil {
+		t.Fatal(err)
+	}
+	retUser, _ := retResp["user"].(map[string]any)
+	if retResp["token"] == nil || retResp["access_token"] != retResp["token"] || retResp["mfaRequired"] != false || retResp["mfa_required"] != false || retUser["uuid"] != created.ID {
+		t.Fatalf("unexpected returning sub response: %s", retRec.Body.String())
+	}
+	if _, err := st.GetUserByEmail(ctx, "renamed-google-native@example.invalid"); !errors.Is(err, store.ErrUserNotFound) {
+		t.Fatalf("unexpected duplicate user created on changed email: %v", err)
+	}
+
+	// 5. Existing verified email auto-links google identity and matches user.ID.
+	existing := seedActiveUser(t, st, "Existing Verified", "existing-google-native@example.invalid", uuid.NewString())
+	linkNonce := uuid.NewString()
+	linkSub := "google-native-sub-existing"
+	linkRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, linkSub, existing.Email, "Ignored", linkNonce, true, nil),
+		"nonce":   linkNonce,
+	})
+	if linkRec.Code != http.StatusOK {
+		t.Fatalf("existing verified auto-link: got %d %s", linkRec.Code, linkRec.Body.String())
+	}
+	var linkResp map[string]any
+	if err := json.Unmarshal(linkRec.Body.Bytes(), &linkResp); err != nil {
+		t.Fatal(err)
+	}
+	linkUser, _ := linkResp["user"].(map[string]any)
+	if linkUser["uuid"] != existing.ID || findCookie(linkRec.Result().Cookies(), sessionCookieName) == nil {
+		t.Fatalf("expected existing user %s and session cookie, got %s", existing.ID, linkRec.Body.String())
+	}
+	autoLinkedID, err := st.GetOAuthIdentityUserID(ctx, "google", linkSub)
+	if err != nil || autoLinkedID != existing.ID {
+		t.Fatalf("expected auto-linked google identity for %s, got %q err=%v", existing.ID, autoLinkedID, err)
+	}
+
+	// 6. Existing unverified local account returns 403 email_not_verified without linking.
+	unverified := &store.User{
+		Name:          "unv-google-native",
+		Email:         "unv-google-native@example.invalid",
+		EmailVerified: false,
+		Active:        true,
+		Level:         store.LevelUser,
+		Role:          store.RoleUser,
+		Groups:        []string{"User"},
+	}
+	if err := st.CreateUser(ctx, unverified); err != nil {
+		t.Fatal(err)
+	}
+	unvNonce := uuid.NewString()
+	unvSub := "google-native-sub-unv"
+	unvRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, unvSub, unverified.Email, "Unv", unvNonce, true, nil),
+		"nonce":   unvNonce,
+	})
+	if unvRec.Code != http.StatusForbidden || !strings.Contains(unvRec.Body.String(), "email_not_verified") {
+		t.Fatalf("unverified local account: got %d %s, want 403 email_not_verified", unvRec.Code, unvRec.Body.String())
+	}
+	if _, err := st.GetOAuthIdentityUserID(ctx, "google", unvSub); !errors.Is(err, store.ErrUserNotFound) {
+		t.Fatalf("unverified local account must not be linked: %v", err)
+	}
+
+	// 7. Disabled and archived accounts return 403 account_suspended.
+	disabled := seedActiveUser(t, st, "Disabled Google", "disabled-google-native@example.invalid", uuid.NewString())
+	disabled.Active = false
+	if err := st.UpdateUser(ctx, disabled); err != nil {
+		t.Fatal(err)
+	}
+	disNonce := uuid.NewString()
+	disRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, "google-native-sub-dis", disabled.Email, "Disabled", disNonce, true, nil),
+		"nonce":   disNonce,
+	})
+	if disRec.Code != http.StatusForbidden || !strings.Contains(disRec.Body.String(), "account_suspended") {
+		t.Fatalf("disabled account: got %d %s, want 403 account_suspended", disRec.Code, disRec.Body.String())
+	}
+
+	archivedAt := now.Add(-time.Hour)
+	archived := seedActiveUser(t, st, "Archived Google", "archived-google-native@example.invalid", uuid.NewString())
+	archived.ArchivedAt = &archivedAt
+	if err := st.UpdateUser(ctx, archived); err != nil {
+		t.Fatal(err)
+	}
+	archNonce := uuid.NewString()
+	archRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, "google-native-sub-arch", archived.Email, "Archived", archNonce, true, nil),
+		"nonce":   archNonce,
+	})
+	if archRec.Code != http.StatusForbidden || !strings.Contains(archRec.Body.String(), "account_suspended") {
+		t.Fatalf("archived account: got %d %s, want 403 account_suspended", archRec.Code, archRec.Body.String())
+	}
+
+	// 8. GOOGLE_OAUTH_ANDROID_CLIENT_IDS enforces AZP allowlist (including GOOGLE_CLIENT_ID when set).
+	t.Setenv("GOOGLE_OAUTH_ANDROID_CLIENT_IDS", androidClientID)
+	t.Setenv("GOOGLE_CLIENT_ID", webClientID)
+
+	badAZPNonce := uuid.NewString()
+	badAZPRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, linkSub, existing.Email, "AZP", badAZPNonce, true, map[string]any{"azp": "rogue-android-client"}),
+		"nonce":   badAZPNonce,
+	})
+	if badAZPRec.Code != http.StatusUnauthorized || !strings.Contains(badAZPRec.Body.String(), "invalid_google_token") {
+		t.Fatalf("mismatched AZP: got %d %s, want 401 invalid_google_token", badAZPRec.Code, badAZPRec.Body.String())
+	}
+
+	okAZPNonce := uuid.NewString()
+	okAZPRec := postNative(map[string]string{
+		"idToken": makeToken([]string{webClientID, androidClientID}, linkSub, existing.Email, "AZP", okAZPNonce, true, map[string]any{"azp": androidClientID}),
+		"nonce":   okAZPNonce,
+	})
+	if okAZPRec.Code != http.StatusOK {
+		t.Fatalf("allowed android AZP: got %d %s", okAZPRec.Code, okAZPRec.Body.String())
+	}
+
+	okWebAZPNonce := uuid.NewString()
+	okWebAZPRec := postNative(map[string]string{
+		"idToken": makeToken(webClientID, linkSub, existing.Email, "AZP", okWebAZPNonce, true, map[string]any{"azp": webClientID}),
+		"nonce":   okWebAZPNonce,
+	})
+	if okWebAZPRec.Code != http.StatusOK {
+		t.Fatalf("allowed web GOOGLE_CLIENT_ID AZP: got %d %s", okWebAZPRec.Code, okWebAZPRec.Body.String())
 	}
 }
