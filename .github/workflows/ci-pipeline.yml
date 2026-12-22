@@ -141,6 +141,7 @@ jobs:
         if: matrix.check == 'regional_discovery'
         run: |
           test -s api/regional_pools.go
+          go vet ./...
           go test -count=1 ./api -run 'TestAgentEventStream|TestRegional|TestPingEndpoint'
           python3 -m unittest discover -s scripts/tests -p validate_deploy_test.py
           python3 scripts/tests/test_snapshot_publish.py -v
