@@ -240,7 +240,15 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	if c.Query("availability") == "1" {
-		c.JSON(http.StatusOK, gin.H{"mobileOAuth": "S256", "loopback": true})
+		resp := gin.H{"mobileOAuth": "S256", "loopback": true}
+		if provider == "google" {
+			if gp, ok := h.oauthProviders["google"].(interface{ ClientID() string }); ok && gp.ClientID() != "" {
+				resp["nativeClientId"] = gp.ClientID()
+			} else if cid := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")); cid != "" {
+				resp["nativeClientId"] = cid
+			}
+		}
+		c.JSON(http.StatusOK, resp)
 		return
 	}
 	state := c.Query("state")
@@ -570,6 +578,163 @@ func (h *handler) appleNativeLogin(c *gin.Context) {
 		}
 		if err == nil && user.EmailVerified && user.Active && user.ArchivedAt == nil {
 			err = h.store.CreateIdentity(ctx, &store.Identity{UserID: user.ID, Provider: "apple", ExternalID: profile.ID})
+		}
+	}
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "oauth_user_unavailable", "failed to load OAuth account")
+		return
+	}
+	if !user.Active || user.ArchivedAt != nil {
+		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
+		return
+	}
+	if !user.EmailVerified {
+		respondError(c, http.StatusForbidden, "email_not_verified", "verify the local account email before signing in")
+		return
+	}
+	if !strings.EqualFold(user.Email, email) && !h.oauthEmailAllowed(c, user.Email) {
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
+		return
+	}
+
+	h.touchUserActivity(ctx, user)
+	token, expiresAt, err := h.createSession(user.ID)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "session_creation_failed", "failed to create session")
+		return
+	}
+	h.setSessionCookie(c, token, expiresAt)
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":      "login successful",
+		"token":        token,
+		"access_token": token,
+		"expiresAt":    expiresAt.UTC(),
+		"expires_in":   int64(time.Until(expiresAt).Seconds()),
+		"mfaRequired":  false,
+		"mfa_required": false,
+		"user":         sanitizeUser(user, nil),
+	})
+}
+
+type googleNativeLoginRequest struct {
+	IDToken string `json:"idToken"`
+	Nonce   string `json:"nonce"`
+}
+
+func googleNativeAllowedAZPs() []string {
+	rawList := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_ANDROID_CLIENT_IDS"))
+	if rawList == "" {
+		return nil
+	}
+	var allowed []string
+	seen := make(map[string]struct{})
+	for _, entry := range strings.Split(rawList, ",") {
+		if cid := strings.TrimSpace(entry); cid != "" {
+			if _, ok := seen[cid]; !ok {
+				seen[cid] = struct{}{}
+				allowed = append(allowed, cid)
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	if webCID := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")); webCID != "" {
+		if _, ok := seen[webCID]; !ok {
+			allowed = append(allowed, webCID)
+		}
+	}
+	return allowed
+}
+
+func (h *handler) googleNativeLogin(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+
+	if h.loginAttemptsByIP != nil && !h.loginAttemptsByIP.Allow(clientIP(c)) {
+		respondError(c, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
+	type googleNativeTokenVerifier interface {
+		VerifyNativeIDToken(context.Context, string, string, []string) (*auth.OAuthUserProfile, error)
+	}
+	providerVerifier, hasProviderVerifier := h.oauthProviders["google"].(googleNativeTokenVerifier)
+	if h.googleNativeVerifier == nil && !hasProviderVerifier {
+		respondError(c, http.StatusServiceUnavailable, "google_oauth_unavailable", "native Google sign-in is not configured")
+		return
+	}
+
+	limitReferralRequestBody(c, 16*1024)
+	var req googleNativeLoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if referralBodyTooLarge(err) {
+			respondError(c, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 16 KiB")
+			return
+		}
+		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
+		return
+	}
+	idToken := strings.TrimSpace(req.IDToken)
+	if idToken == "" {
+		respondError(c, http.StatusBadRequest, "invalid_request", "idToken is required")
+		return
+	}
+
+	ctx := c.Request.Context()
+	allowedAZPs := googleNativeAllowedAZPs()
+	var (
+		profile *auth.OAuthUserProfile
+		err     error
+	)
+	if h.googleNativeVerifier != nil {
+		profile, err = auth.VerifyGoogleNativeIDToken(ctx, h.googleNativeVerifier, idToken, strings.TrimSpace(req.Nonce), allowedAZPs)
+	} else {
+		profile, err = providerVerifier.VerifyNativeIDToken(ctx, idToken, strings.TrimSpace(req.Nonce), allowedAZPs)
+	}
+	if err != nil || profile == nil || strings.TrimSpace(profile.ID) == "" {
+		respondError(c, http.StatusUnauthorized, "invalid_google_token", "invalid Google ID token")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(profile.Email))
+	if email == "" || !profile.Verified {
+		respondError(c, http.StatusUnauthorized, "email_not_verified", "OAuth email must be verified")
+		return
+	}
+	if !h.oauthEmailAllowed(c, email) {
+		return
+	}
+
+	id, err := h.store.GetOAuthIdentityUserID(ctx, "google", profile.ID)
+	var user *store.User
+	switch {
+	case err == nil:
+		user, err = h.store.GetUserByID(ctx, id)
+	case errors.Is(err, store.ErrUserNotFound):
+		user, err = h.store.GetUserByEmail(ctx, email)
+		if errors.Is(err, store.ErrUserNotFound) {
+			enrollment := oauthEnrollment{
+				Intent:     oauthIntent{Provider: "google"},
+				ExternalID: profile.ID,
+				Email:      email,
+				Name:       strings.TrimSpace(profile.Name),
+			}
+			token, err := h.newOAuthRecord(ctx, "enrollment", enrollment, oauthEnrollmentTTL, "")
+			if err != nil {
+				respondError(c, http.StatusServiceUnavailable, "oauth_enrollment_unavailable", "retry Google sign-in to continue")
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"requiresEmailBinding": true,
+				"enrollmentToken":      token,
+				"email":                email,
+			})
+			return
+		}
+		if err == nil && user.EmailVerified && user.Active && user.ArchivedAt == nil {
+			err = h.store.CreateIdentity(ctx, &store.Identity{UserID: user.ID, Provider: "google", ExternalID: profile.ID})
 		}
 	}
 	if err != nil {

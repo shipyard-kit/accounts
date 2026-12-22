@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -175,6 +176,75 @@ func (p *GoogleProvider) AuthCodeURL(state string) string {
 
 func (p *GoogleProvider) FetchProfile(context.Context, *oauth2.Token) (*OAuthUserProfile, error) {
 	return nil, fmt.Errorf("Google login requires verified OAuth state")
+}
+
+func (p *GoogleProvider) ClientID() string {
+	if p == nil || p.config == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.config.ClientID)
+}
+
+func (p *GoogleProvider) VerifyNativeIDToken(ctx context.Context, rawIDToken, rawNonce string, allowedAZPs []string) (*OAuthUserProfile, error) {
+	if p == nil {
+		return nil, fmt.Errorf("Google ID token verifier is not configured")
+	}
+	return VerifyGoogleNativeIDToken(ctx, p.verifier, rawIDToken, rawNonce, allowedAZPs)
+}
+
+// VerifyGoogleNativeIDToken verifies a Google OIDC ID token issued to a native
+// client (e.g. Android Credential Manager). rawNonce is mandatory and
+// id_token.nonce must match hex(sha256(rawNonce)) in constant time.
+func VerifyGoogleNativeIDToken(ctx context.Context, verifier *oidc.IDTokenVerifier, rawIDToken, rawNonce string, allowedAZPs []string) (*OAuthUserProfile, error) {
+	if verifier == nil {
+		return nil, fmt.Errorf("Google ID token verifier is not configured")
+	}
+	rawIDToken = strings.TrimSpace(rawIDToken)
+	if rawIDToken == "" {
+		return nil, fmt.Errorf("missing Google ID token")
+	}
+	if strings.TrimSpace(rawNonce) == "" {
+		return nil, fmt.Errorf("missing Google ID token nonce")
+	}
+	id, err := verifier.Verify(ctx, rawIDToken)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Google ID token: %w", err)
+	}
+	nonceSum := sha256.Sum256([]byte(rawNonce))
+	expectedNonce := hex.EncodeToString(nonceSum[:])
+	if subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(expectedNonce)) != 1 {
+		return nil, fmt.Errorf("Google ID token nonce mismatch")
+	}
+	if id.IssuedAt.IsZero() || id.IssuedAt.After(time.Now().Add(time.Minute)) {
+		return nil, fmt.Errorf("invalid Google ID token issue time")
+	}
+	var claims struct {
+		Email           string `json:"email"`
+		Name            string `json:"name"`
+		Verified        bool   `json:"email_verified"`
+		AuthorizedParty string `json:"azp"`
+	}
+	if err := id.Claims(&claims); err != nil {
+		return nil, err
+	}
+	if id.Subject == "" || claims.Email == "" || !claims.Verified {
+		return nil, fmt.Errorf("Google ID token has no verified email or subject")
+	}
+	if len(allowedAZPs) > 0 {
+		matched := false
+		for _, allowed := range allowedAZPs {
+			if candidate := strings.TrimSpace(allowed); candidate != "" && claims.AuthorizedParty == candidate {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("Google ID token authorized party mismatch")
+		}
+	} else if len(id.Audience) != 1 {
+		return nil, fmt.Errorf("Google ID token must have a single audience when no authorized parties are configured")
+	}
+	return &OAuthUserProfile{ID: id.Subject, Email: claims.Email, Name: claims.Name, Verified: true}, nil
 }
 
 func (p *GoogleProvider) FetchProfileWithState(ctx context.Context, token *oauth2.Token, state string) (*OAuthUserProfile, error) {
