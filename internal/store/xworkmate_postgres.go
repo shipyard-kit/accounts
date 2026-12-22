@@ -233,7 +233,7 @@ LIMIT 1`
 func (s *postgresStore) GetXWorkmateProfile(ctx context.Context, tenantID, userID, scope string) (*XWorkmateProfile, error) {
 	profile := &XWorkmateProfile{}
 	var secretLocatorsJSON string
-	query := `SELECT id, tenant_id, user_id, scope, openclaw_url, openclaw_origin, vault_url, vault_namespace, vault_secret_path, vault_secret_key, COALESCE(secret_locators, '[]'), apisix_url, created_at, updated_at
+	query := `SELECT id, tenant_id, user_id, scope, openclaw_url, openclaw_origin, vault_url, vault_namespace, vault_secret_path, vault_secret_key, COALESCE(secret_locators, '[]'), created_at, updated_at
 FROM xworkmate_profiles
 WHERE tenant_id = $1 AND user_id = $2 AND scope = $3
 LIMIT 1`
@@ -256,7 +256,6 @@ LIMIT 1`
 		&profile.VaultSecretPath,
 		&profile.VaultSecretKey,
 		&secretLocatorsJSON,
-		&profile.ApisixURL,
 		&profile.CreatedAt,
 		&profile.UpdatedAt,
 	); err != nil {
@@ -289,9 +288,9 @@ func (s *postgresStore) UpsertXWorkmateProfile(ctx context.Context, profile *XWo
 	}
 
 	query := `INSERT INTO xworkmate_profiles (
-  id, tenant_id, user_id, scope, openclaw_url, openclaw_origin, vault_url, vault_namespace, vault_secret_path, vault_secret_key, secret_locators, apisix_url, created_at, updated_at
+  id, tenant_id, user_id, scope, openclaw_url, openclaw_origin, vault_url, vault_namespace, vault_secret_path, vault_secret_key, secret_locators, created_at, updated_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now())
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
 ON CONFLICT (tenant_id, user_id, scope) DO UPDATE
 SET openclaw_url = EXCLUDED.openclaw_url,
     openclaw_origin = EXCLUDED.openclaw_origin,
@@ -300,7 +299,6 @@ SET openclaw_url = EXCLUDED.openclaw_url,
     vault_secret_path = EXCLUDED.vault_secret_path,
     vault_secret_key = EXCLUDED.vault_secret_key,
     secret_locators = EXCLUDED.secret_locators,
-    apisix_url = EXCLUDED.apisix_url,
     updated_at = now()
 RETURNING created_at, updated_at`
 
@@ -318,6 +316,5 @@ RETURNING created_at, updated_at`
 		profile.VaultSecretPath,
 		profile.VaultSecretKey,
 		string(locatorsJSON),
-		profile.ApisixURL,
 	).Scan(&profile.CreatedAt, &profile.UpdatedAt)
 }

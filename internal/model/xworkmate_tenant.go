@@ -72,7 +72,6 @@ type XWorkmateProfile struct {
 	VaultSecretPath    string                   `gorm:"column:vault_secret_path;type:text;not null;default:''"`
 	VaultSecretKey     string                   `gorm:"column:vault_secret_key;type:text;not null;default:''"`
 	SecretLocators     []XWorkmateSecretLocator `gorm:"column:secret_locators;type:text;not null;serializer:json;default:'[]'"`
-	ApisixURL          string                   `gorm:"column:apisix_url;type:text;not null;default:''"`
 	CreatedAt          time.Time                `gorm:"column:created_at;not null;autoCreateTime"`
 	UpdatedAt          time.Time                `gorm:"column:updated_at;not null;autoUpdateTime"`
 }

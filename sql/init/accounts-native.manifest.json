@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "migration_version": 2026122101,
-  "schema_sha256": "26950c1a17b0be95b5f574bededd5228c86408a6fc0915a5c489813b5fa82eba",
+  "migration_version": 2026122301,
+  "schema_sha256": "c3a91a6033c3dbf924e77c42657216fdeaf56593558e7a8b632f51d4ff14b7bf",
   "business_table_count": 80,
   "source_files": [
     {
@@ -30,7 +30,7 @@
     },
     {
       "path": "internal/model/xworkmate_tenant.go",
-      "sha256": "a388e03fc427d705d582256c7ffc51eaf21e35e0c6dfd34614260a414be0bba1"
+      "sha256": "b63e017bb4857d598cdf782e6cb306d0c768be451d8d47fb44f171f75e49a3fd"
     },
     {
       "path": "internal/overlay/repository.go",
@@ -187,6 +187,10 @@
     {
       "path": "sql/migrations/2026122101_email_onboarding_shipyard_products_urls.up.sql",
       "sha256": "1b0b56ebfdda7eebbd150b28b962903c96bcfb3928c2aff2975ec18858980862"
+    },
+    {
+      "path": "sql/migrations/2026122301_drop_xworkmate_apisix_url.up.sql",
+      "sha256": "b35188c9f41035cf10c2272c16e5c58ca6fe6d7c1f952b9c5a5f035b9a95f685"
     },
     {
       "path": "sql/schema.sql",

@@ -46,7 +46,6 @@ func TestXWorkmateVaultLiveIntegration(t *testing.T) {
 			"openclawOrigin": "https://gateway.example.com",
 			"vaultUrl":       vaultAddr,
 			"vaultNamespace": strings.TrimSpace(os.Getenv("XWORKMATE_VAULT_NAMESPACE")),
-			"apisixUrl":      "https://apigw.example.com",
 		},
 	})
 	if err != nil {
@@ -105,13 +104,12 @@ func TestXWorkmateVaultLiveIntegration(t *testing.T) {
 		TokenConfigured struct {
 			Openclaw bool `json:"openclaw"`
 			Vault    bool `json:"vault"`
-			Apisix   bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getSecretsRec.Body.Bytes(), &getSecretsResp); err != nil {
 		t.Fatalf("decode live secret status response: %v", err)
 	}
-	if !getSecretsResp.TokenConfigured.Openclaw || !getSecretsResp.TokenConfigured.Vault || !getSecretsResp.TokenConfigured.Apisix {
+	if !getSecretsResp.TokenConfigured.Openclaw || !getSecretsResp.TokenConfigured.Vault {
 		t.Fatalf("expected all live tokenConfigured statuses true, got %#v", getSecretsResp.TokenConfigured)
 	}
 
@@ -139,13 +137,12 @@ func TestXWorkmateVaultLiveIntegration(t *testing.T) {
 		TokenConfigured struct {
 			Openclaw bool `json:"openclaw"`
 			Vault    bool `json:"vault"`
-			Apisix   bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getProfileRec.Body.Bytes(), &profileResp); err != nil {
 		t.Fatalf("decode live profile response: %v", err)
 	}
-	if profileResp.TokenConfigured.Openclaw || profileResp.TokenConfigured.Vault || profileResp.TokenConfigured.Apisix {
+	if profileResp.TokenConfigured.Openclaw || profileResp.TokenConfigured.Vault {
 		t.Fatalf("expected live profile tokenConfigured statuses to reset after cleanup, got %#v", profileResp.TokenConfigured)
 	}
 }
@@ -226,7 +223,6 @@ func TestXWorkmateVaultLiveIntegrationPrivateScope(t *testing.T) {
 			"openclawOrigin": "https://gateway.example.com",
 			"vaultUrl":       vaultAddr,
 			"vaultNamespace": strings.TrimSpace(os.Getenv("XWORKMATE_VAULT_NAMESPACE")),
-			"apisixUrl":      "https://apigw.example.com",
 		},
 	})
 	if err != nil {
@@ -283,7 +279,6 @@ func TestXWorkmateVaultLiveIntegrationPrivateScope(t *testing.T) {
 		TokenConfigured struct {
 			Openclaw bool `json:"openclaw"`
 			Vault    bool `json:"vault"`
-			Apisix   bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getSecretsRec.Body.Bytes(), &getSecretsResp); err != nil {
@@ -292,7 +287,7 @@ func TestXWorkmateVaultLiveIntegrationPrivateScope(t *testing.T) {
 	if getSecretsResp.ProfileScope != store.XWorkmateProfileScopeUserPrivate {
 		t.Fatalf("expected private profile scope, got %q", getSecretsResp.ProfileScope)
 	}
-	if !getSecretsResp.TokenConfigured.Openclaw || !getSecretsResp.TokenConfigured.Vault || !getSecretsResp.TokenConfigured.Apisix {
+	if !getSecretsResp.TokenConfigured.Openclaw || !getSecretsResp.TokenConfigured.Vault {
 		t.Fatalf("expected all private tokenConfigured statuses true, got %#v", getSecretsResp.TokenConfigured)
 	}
 
@@ -321,7 +316,6 @@ func TestXWorkmateVaultLiveIntegrationPrivateScope(t *testing.T) {
 		TokenConfigured struct {
 			Openclaw bool `json:"openclaw"`
 			Vault    bool `json:"vault"`
-			Apisix   bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getProfileRec.Body.Bytes(), &profileResp); err != nil {
@@ -330,7 +324,7 @@ func TestXWorkmateVaultLiveIntegrationPrivateScope(t *testing.T) {
 	if profileResp.ProfileScope != store.XWorkmateProfileScopeUserPrivate {
 		t.Fatalf("expected private profile scope after cleanup, got %q", profileResp.ProfileScope)
 	}
-	if profileResp.TokenConfigured.Openclaw || profileResp.TokenConfigured.Vault || profileResp.TokenConfigured.Apisix {
+	if profileResp.TokenConfigured.Openclaw || profileResp.TokenConfigured.Vault {
 		t.Fatalf("expected private profile tokenConfigured statuses to reset after cleanup, got %#v", profileResp.TokenConfigured)
 	}
 }

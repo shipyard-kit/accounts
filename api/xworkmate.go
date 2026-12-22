@@ -38,7 +38,6 @@ type xworkmateProfilePayload struct {
 	VaultSecretPath    string                          `json:"vaultSecretPath"`
 	VaultSecretKey     string                          `json:"vaultSecretKey"`
 	SecretLocators     []xworkmateSecretLocatorPayload `json:"secretLocators"`
-	ApisixURL          string                          `json:"apisixUrl"`
 }
 
 type xworkmateSecretLocatorPayload struct {
@@ -55,7 +54,6 @@ var xworkmateForbiddenTokenFields = map[string]struct{}{
 	"bridgeauthtoken":   {},
 	"gatewaytoken":      {},
 	"vaulttoken":        {},
-	"apisixtoken":       {},
 }
 
 func (h *handler) ensureSharedXWorkmateTenant(ctx context.Context) error {
@@ -239,7 +237,6 @@ func buildXWorkmateTokenConfigured(profile *store.XWorkmateProfile) gin.H {
 	result := gin.H{
 		"bridge": false,
 		"vault":  false,
-		"apisix": false,
 	}
 	if profile == nil {
 		return result
@@ -263,9 +260,6 @@ func buildXWorkmateTokenConfiguredWithVaultStatus(profile *store.XWorkmateProfil
 	}
 	if configured, ok := vaultStatus[store.XWorkmateSecretLocatorTargetVaultRootToken]; ok {
 		result["vault"] = configured
-	}
-	if configured, ok := vaultStatus[store.XWorkmateSecretLocatorTargetAIGatewayAccessToken]; ok {
-		result["apisix"] = configured
 	}
 
 	return result
@@ -355,7 +349,6 @@ func buildXWorkmateProfileResponse(access *xworkmateAccessContext, profile *stor
 		"vaultSecretPath":    "",
 		"vaultSecretKey":     "",
 		"secretLocators":     []gin.H{},
-		"apisixUrl":          "",
 	}
 	if profile != nil {
 		resolvedProfile["BRIDGE_SERVER_URL"] = profile.BridgeServerURL
@@ -365,7 +358,6 @@ func buildXWorkmateProfileResponse(access *xworkmateAccessContext, profile *stor
 		resolvedProfile["vaultSecretPath"] = profile.VaultSecretPath
 		resolvedProfile["vaultSecretKey"] = profile.VaultSecretKey
 		resolvedProfile["secretLocators"] = buildXWorkmateSecretLocators(profile)
-		resolvedProfile["apisixUrl"] = profile.ApisixURL
 	}
 
 	return gin.H{
@@ -833,7 +825,6 @@ func (h *handler) updateXWorkmateProfile(c *gin.Context) {
 		VaultSecretPath:    payload.VaultSecretPath,
 		VaultSecretKey:     payload.VaultSecretKey,
 		SecretLocators:     buildStoreXWorkmateSecretLocators(payload.SecretLocators),
-		ApisixURL:          payload.ApisixURL,
 	}
 	if err := h.store.UpsertXWorkmateProfile(c.Request.Context(), profile); err != nil {
 		respondError(c, http.StatusInternalServerError, "xworkmate_profile_write_failed", "failed to save xworkmate profile")

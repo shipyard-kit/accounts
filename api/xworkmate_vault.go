@@ -66,7 +66,7 @@ var xworkmateManagedSecretTargets = []xworkmateManagedSecretTarget{
 	{
 		Target:            store.XWorkmateSecretLocatorTargetAIGatewayAccessToken,
 		Required:          false,
-		TokenConfiguredID: "apisix",
+		TokenConfiguredID: "",
 	},
 	{
 		Target:            store.XWorkmateSecretLocatorTargetOllamaCloudAPIKey,
