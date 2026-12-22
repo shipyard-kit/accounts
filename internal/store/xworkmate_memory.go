@@ -304,7 +304,6 @@ func (s *memoryStore) UpsertXWorkmateProfile(ctx context.Context, profile *XWork
 		existing.VaultSecretPath = profile.VaultSecretPath
 		existing.VaultSecretKey = profile.VaultSecretKey
 		existing.SecretLocators = cloneXWorkmateSecretLocators(profile.SecretLocators)
-		existing.ApisixURL = profile.ApisixURL
 		existing.UpdatedAt = now
 		profile.CreatedAt = existing.CreatedAt
 		profile.UpdatedAt = existing.UpdatedAt
@@ -323,7 +322,6 @@ func (s *memoryStore) UpsertXWorkmateProfile(ctx context.Context, profile *XWork
 		VaultSecretPath:    profile.VaultSecretPath,
 		VaultSecretKey:     profile.VaultSecretKey,
 		SecretLocators:     cloneXWorkmateSecretLocators(profile.SecretLocators),
-		ApisixURL:          profile.ApisixURL,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}

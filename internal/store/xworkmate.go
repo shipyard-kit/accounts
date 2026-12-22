@@ -93,7 +93,6 @@ type XWorkmateProfile struct {
 	VaultSecretPath    string
 	VaultSecretKey     string
 	SecretLocators     []XWorkmateSecretLocator
-	ApisixURL          string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 }
@@ -363,7 +362,6 @@ func NormalizeXWorkmateProfile(profile *XWorkmateProfile) {
 	if profile.SecretLocators == nil {
 		profile.SecretLocators = []XWorkmateSecretLocator{}
 	}
-	profile.ApisixURL = strings.TrimSpace(profile.ApisixURL)
 }
 
 type TenantResolver interface {

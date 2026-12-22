@@ -87,7 +87,6 @@ func TestBuildXWorkmateTokenConfiguredUsesSecretLocators(t *testing.T) {
 		profile *store.XWorkmateProfile
 		bridge  bool
 		vault   bool
-		apisix  bool
 	}{
 		{
 			name: "missing secret key stays false",
@@ -147,9 +146,6 @@ func TestBuildXWorkmateTokenConfiguredUsesSecretLocators(t *testing.T) {
 			}
 			if got := result["vault"].(bool); got != tt.vault {
 				t.Fatalf("expected vault=%v, got %v", tt.vault, got)
-			}
-			if got := result["apisix"].(bool); got != tt.apisix {
-				t.Fatalf("expected apisix=%v, got %v", tt.apisix, got)
 			}
 		})
 	}
@@ -506,7 +502,6 @@ func TestUpdateAndGetXWorkmateProfileRoundTripsSecretLocators(t *testing.T) {
 					"target":     store.XWorkmateSecretLocatorTargetAIGatewayAccessToken,
 				},
 			},
-			"apisixUrl": "https://apigw.example.com",
 		},
 	})
 	if err != nil {
@@ -548,12 +543,10 @@ func TestUpdateAndGetXWorkmateProfileRoundTripsSecretLocators(t *testing.T) {
 			} `json:"secretLocators"`
 			VaultSecretPath string `json:"vaultSecretPath"`
 			VaultSecretKey  string `json:"vaultSecretKey"`
-			ApisixURL       string `json:"apisixUrl"`
 		} `json:"profile"`
 		TokenConfigured struct {
 			Bridge bool `json:"bridge"`
 			Vault  bool `json:"vault"`
-			Apisix bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getRec.Body.Bytes(), &resp); err != nil {
@@ -581,9 +574,6 @@ func TestUpdateAndGetXWorkmateProfileRoundTripsSecretLocators(t *testing.T) {
 	if resp.TokenConfigured.Vault {
 		t.Fatalf("expected vault tokenConfigured=false without a vault-backed token locator")
 	}
-	if resp.TokenConfigured.Apisix {
-		t.Fatalf("expected apisix tokenConfigured=false without a token locator")
-	}
 }
 
 func TestUpdateXWorkmateProfileSynthesizesSecretLocatorsFromLegacyFields(t *testing.T) {
@@ -598,7 +588,6 @@ func TestUpdateXWorkmateProfileSynthesizesSecretLocatorsFromLegacyFields(t *test
 			"vaultNamespace":     "team-a",
 			"vaultSecretPath":    "kv/openclaw",
 			"vaultSecretKey":     "token",
-			"apisixUrl":          "https://apigw.example.com",
 		},
 	})
 	if err != nil {
@@ -707,7 +696,6 @@ func TestGetXWorkmateProfileFallsBackWhenVaultStatusReadFails(t *testing.T) {
 		TokenConfigured struct {
 			Bridge bool `json:"bridge"`
 			Vault  bool `json:"vault"`
-			Apisix bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getRec.Body.Bytes(), &resp); err != nil {
@@ -722,9 +710,6 @@ func TestGetXWorkmateProfileFallsBackWhenVaultStatusReadFails(t *testing.T) {
 	}
 	if resp.TokenConfigured.Vault {
 		t.Fatalf("expected vault tokenConfigured fallback to stay false, got %#v", resp.TokenConfigured)
-	}
-	if resp.TokenConfigured.Apisix {
-		t.Fatalf("expected apisix tokenConfigured fallback to stay false, got %#v", resp.TokenConfigured)
 	}
 }
 
@@ -811,7 +796,6 @@ func TestXWorkmateSecretsWriteReadDeleteAndKeepLocatorMetadata(t *testing.T) {
 			"bridgeServerOrigin": "https://gateway.example.com",
 			"vaultUrl":           "https://vault.example.com",
 			"vaultNamespace":     "team-a",
-			"apisixUrl":          "https://apigw.example.com",
 		},
 	})
 	if err != nil {
@@ -884,13 +868,12 @@ func TestXWorkmateSecretsWriteReadDeleteAndKeepLocatorMetadata(t *testing.T) {
 		TokenConfigured struct {
 			Bridge bool `json:"bridge"`
 			Vault  bool `json:"vault"`
-			Apisix bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getProfileRec.Body.Bytes(), &profileResp); err != nil {
 		t.Fatalf("decode profile response: %v", err)
 	}
-	if !profileResp.TokenConfigured.Bridge || !profileResp.TokenConfigured.Vault || !profileResp.TokenConfigured.Apisix {
+	if !profileResp.TokenConfigured.Bridge || !profileResp.TokenConfigured.Vault {
 		t.Fatalf("expected all synced tokenConfigured fields true, got %#v", profileResp.TokenConfigured)
 	}
 	if len(profileResp.Profile.SecretLocators) != 3 {
@@ -927,7 +910,6 @@ func TestXWorkmateSecretsWriteReadDeleteAndKeepLocatorMetadata(t *testing.T) {
 		TokenConfigured struct {
 			Bridge bool `json:"bridge"`
 			Vault  bool `json:"vault"`
-			Apisix bool `json:"apisix"`
 		} `json:"tokenConfigured"`
 	}
 	if err := json.Unmarshal(getProfileAfterDeleteRec.Body.Bytes(), &afterDeleteResp); err != nil {
@@ -936,7 +918,7 @@ func TestXWorkmateSecretsWriteReadDeleteAndKeepLocatorMetadata(t *testing.T) {
 	if afterDeleteResp.TokenConfigured.Bridge {
 		t.Fatalf("expected deleted bridge secret to report missing, got %#v", afterDeleteResp.TokenConfigured)
 	}
-	if !afterDeleteResp.TokenConfigured.Vault || !afterDeleteResp.TokenConfigured.Apisix {
+	if !afterDeleteResp.TokenConfigured.Vault {
 		t.Fatalf("expected unrelated secret statuses to remain true, got %#v", afterDeleteResp.TokenConfigured)
 	}
 	if len(afterDeleteResp.Profile.SecretLocators) != 3 {

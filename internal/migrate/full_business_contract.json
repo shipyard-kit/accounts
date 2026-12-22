@@ -1061,7 +1061,6 @@
       {"generated": false,"name": "vault_secret_path","nullable": false,"type": "text"},
       {"generated": false,"name": "vault_secret_key","nullable": false,"type": "text"},
       {"generated": false,"name": "secret_locators","nullable": false,"type": "text"},
-      {"generated": false,"name": "apisix_url","nullable": false,"type": "text"},
       {"generated": false,"name": "created_at","nullable": false,"type": "timestamp with time zone"},
       {"generated": false,"name": "updated_at","nullable": false,"type": "timestamp with time zone"}
     ],

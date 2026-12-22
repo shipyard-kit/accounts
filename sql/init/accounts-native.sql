@@ -1835,7 +1835,6 @@ CREATE TABLE public.xworkmate_profiles (
     vault_secret_path text DEFAULT ''::text NOT NULL,
     vault_secret_key text DEFAULT ''::text NOT NULL,
     secret_locators text DEFAULT '[]'::text NOT NULL,
-    apisix_url text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL
 );
