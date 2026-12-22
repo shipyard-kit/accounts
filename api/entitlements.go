@@ -88,8 +88,14 @@ func (h *handler) applyPlanEntitlements(ctx context.Context, userID string, plan
 	// not own per-byte pricing yet (billing-service defaults apply otherwise).
 	if existing, err := h.store.GetAccountBillingProfile(ctx, userID); err == nil && existing != nil {
 		profile.BasePricePerByte = existing.BasePricePerByte
+	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		return err
 	}
-	return h.store.UpsertAccountBillingProfile(ctx, profile)
+	if err := h.store.UpsertAccountBillingProfile(ctx, profile); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 // provisionOnboardingEntitlement initializes new accounts created via email or OAuth:
@@ -188,10 +194,6 @@ func (h *handler) provisionOnboardingEntitlement(ctx context.Context, userID str
 	return h.store.UpsertAccountQuotaState(ctx, state)
 }
 
-func (h *handler) provisionFreeEntitlement(ctx context.Context, userID string) error {
-	return h.provisionOnboardingEntitlement(ctx, userID)
-}
-
 func (h *handler) resolveWhitelistFreePlan(ctx context.Context) *store.BillingPlan {
 	if plan, err := h.store.GetBillingPlan(ctx, store.BillingPlanWhitelistFree); err == nil && plan != nil {
 		copyPlan := *plan
@@ -225,6 +227,8 @@ func (h *handler) resetQuotaForPlan(ctx context.Context, userID string, plan *st
 	state := &store.AccountQuotaState{AccountUUID: userID}
 	if existing, err := h.store.GetAccountQuotaState(ctx, userID); err == nil && existing != nil {
 		state = existing
+	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		return err
 	}
 	state.RemainingIncludedQuota = plan.IncludedQuotaBytes
 	state.RemainingHighSpeedQuota = plan.HighSpeedQuotaBytes
@@ -243,7 +247,11 @@ func (h *handler) resetQuotaForPlan(ctx context.Context, userID string, plan *st
 	state.PeriodStart = &start
 	state.PeriodEnd = &end
 	state.EffectiveAt = now
-	return h.store.UpsertAccountQuotaState(ctx, state)
+	if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 // resetQuotaForPlanOnce avoids granting the same billing period twice when
@@ -260,19 +268,19 @@ func (h *handler) resetQuotaForPlanOnce(ctx context.Context, userID string, plan
 		state.SuspendState = "active"
 		state.ProxyAccessState = "active"
 		state.EffectiveAt = time.Now().UTC()
-		return h.store.UpsertAccountQuotaState(ctx, state)
+		if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
+			return err
+		}
+		h.invalidateAgentUsersCache()
+		return nil
 	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
 		return err
 	}
 	return h.resetQuotaForPlan(ctx, userID, plan, start, end)
 }
 
-// applyPlanUpgradeQuota grants only the increase in the plan's monthly
+// applyPlanUpgradeDualQuota grants only the increase in the plan's monthly
 // allowance, preserving usage already consumed in the current period.
-func (h *handler) applyPlanUpgradeQuota(ctx context.Context, userID string, previousIncluded, upgradedIncluded int64, start, end time.Time) error {
-	return h.store.UpgradeSubscriptionQuota(ctx, userID, previousIncluded, upgradedIncluded, start, end)
-}
-
 func (h *handler) applyPlanUpgradeDualQuota(ctx context.Context, userID string, previousIncluded, upgradedIncluded, previousHighSpeed, upgradedHighSpeed int64, start, end time.Time) error {
 	return h.store.UpgradeSubscriptionDualQuota(ctx, userID, previousIncluded, upgradedIncluded, previousHighSpeed, upgradedHighSpeed, start, end)
 }
@@ -329,7 +337,11 @@ func (h *handler) restoreQuotaGroupForPlan(ctx context.Context, userID string, p
 		groups = append(groups, store.MonthlyPlusQuotaLimitGroup)
 	}
 	user.Groups = normalizeGroups(groups)
-	return h.store.UpdateUser(ctx, user)
+	if err := h.store.UpdateUser(ctx, user); err != nil {
+		return err
+	}
+	h.invalidateAgentUsersCache()
+	return nil
 }
 
 // naturalMonthPeriod is the period fallback for grants with no Stripe
@@ -518,6 +530,13 @@ func (h *handler) downgradeToFreePlan(ctx context.Context, userID string) error 
 // revokeRefundedSubscription drops paid access only when the explicitly
 // refunded subscription is the user's last active Stripe subscription.
 func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refundedID string) error {
+	// A refund can expose a previously masked Apple grant. Serialize the
+	// decision and the refund write together, even for the first Apple receipt.
+	return h.store.WithAppleTx(ctx, userID, func(ctx context.Context) error {
+		return h.revokeRefundedSubscriptionLocked(ctx, userID, refundedID)
+	})
+}
+func (h *handler) revokeRefundedSubscriptionLocked(ctx context.Context, userID, refundedID string) error {
 	subscriptions, err := h.store.ListSubscriptionsByUser(ctx, userID)
 	if err != nil {
 		return err
@@ -538,10 +557,15 @@ func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refund
 	if !found {
 		return nil
 	}
-	h.clearPendingCancelIfNoCancelingSub(ctx, userID)
+	if err := h.clearPendingCancelIfNoCancelingSub(ctx, userID); err != nil {
+		return err
+	}
 	if user, err := h.store.GetUserByID(ctx, userID); err == nil && activeListedSubscriptionGrant(user, time.Now().UTC()) {
 		return nil
 	} else if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		return err
+	}
+	if handled, err := h.projectChannels(ctx, userID, subscriptions, time.Now().UTC()); handled || err != nil {
 		return err
 	}
 	quota, quotaErr := h.store.GetAccountQuotaState(ctx, userID)
@@ -568,6 +592,11 @@ func (h *handler) revokeRefundedSubscription(ctx context.Context, userID, refund
 			}
 		}
 	}
+	for i := range subscriptions {
+		if appleActive(&subscriptions[i], time.Now()) {
+			return h.grantApple(ctx, &subscriptions[i])
+		}
+	}
 	return h.downgradeToFreePlan(ctx, userID)
 }
 
@@ -588,11 +617,11 @@ func activeListedSubscriptionGrant(user *store.User, now time.Time) bool {
 
 // supersedeActiveTrials marks the user's active trial subscriptions as
 // superseded once a paid subscription takes over.
-func (h *handler) supersedeActiveTrials(ctx context.Context, userID string) {
+func (h *handler) supersedeActiveTrials(ctx context.Context, userID string) error {
 	subscriptions, err := h.store.ListSubscriptionsByUser(ctx, userID)
 	if err != nil {
 		slog.Warn("failed to list subscriptions while superseding trial", "err", err, "userID", userID)
-		return
+		return err
 	}
 	for i := range subscriptions {
 		sub := subscriptions[i]
@@ -605,8 +634,10 @@ func (h *handler) supersedeActiveTrials(ctx context.Context, userID string) {
 		sub.Status = "superseded"
 		if err := h.store.UpsertSubscription(ctx, &sub); err != nil {
 			slog.Warn("failed to supersede trial subscription", "err", err, "userID", userID, "externalID", sub.ExternalID)
+			return err
 		}
 	}
+	return nil
 }
 
 // publishBillingEvent enqueues a lifecycle notification on the PGMQ

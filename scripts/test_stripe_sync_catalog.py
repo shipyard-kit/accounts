@@ -55,7 +55,7 @@ class SyncTest(unittest.TestCase):
                     receipt = json.loads(output.read_text())
                     self.assertEqual(receipt['stripe_mode'], 'test')
                     self.assertEqual(receipt['stripe_profile'], 'hk')
-                    self.assertEqual(len(receipt['prices']), 6)
+                    self.assertEqual(len(receipt['prices']), 4)
                     self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         finally:
             server.shutdown(); server.server_close(); worker.join()
@@ -102,8 +102,8 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(hk_res.returncode, 0, hk_res.stderr)
                 hk_receipt = json.loads(hk_out.read_text())
                 self.assertEqual(hk_receipt['stripe_profile'], 'hk')
-                self.assertEqual([p['plan_id'] for p in hk_receipt['prices']], ['PLUS', 'CUSTOM-NODE-MONTHLY-2026', 'CUSTOM-AI-CONSULT-2026'])
-                self.assertEqual([p['reconciliation_tag'] for p in hk_receipt['prices']], ['FIN-HK-PLUS-APAC', 'FIN-HK-CUSTOM-APAC', 'FIN-HK-CUSTOM-APAC'])
+                self.assertEqual([p['plan_id'] for p in hk_receipt['prices']], ['PLUS', 'CUSTOM-AI-CONSULT-2026'])
+                self.assertEqual([p['reconciliation_tag'] for p in hk_receipt['prices']], ['FIN-HK-PLUS-APAC', 'FIN-HK-CUSTOM-APAC'])
 
                 us_out = Path(tmp) / 'us-map.json'
                 us_env = dict(os.environ, STRIPE_SECRET_KEY='sk_test_us', STRIPE_WEBHOOK_SECRET='whsec_us', STRIPE_WEBHOOK_URL='https://fixture.invalid/api/billing/stripe/webhook/us', STRIPE_API_BASE=f'http://127.0.0.1:{server.server_port}/v1')
@@ -111,8 +111,8 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(us_res.returncode, 0, us_res.stderr)
                 us_receipt = json.loads(us_out.read_text())
                 self.assertEqual(us_receipt['stripe_profile'], 'us')
-                self.assertEqual([p['plan_id'] for p in us_receipt['prices']], ['PLUS-MONTHLY-2026', 'PRO-MONTHLY-V2', 'PRO-YEARLY-V2'])
-                self.assertEqual([p['reconciliation_tag'] for p in us_receipt['prices']], ['FIN-US-PLUS30-EDGE', 'FIN-US-PRO-EDGE', 'FIN-US-PRO-EDGE'])
+                self.assertEqual([p['plan_id'] for p in us_receipt['prices']], ['PLUS-MONTHLY-2026', 'PRO-MONTHLY-V2'])
+                self.assertEqual([p['reconciliation_tag'] for p in us_receipt['prices']], ['FIN-US-PLUS60-EDGE', 'FIN-US-PRO-EDGE'])
 
                 eu_out = Path(tmp) / 'eu-map.json'
                 eu_res = subprocess.run(['bash', str(ROOT / 'stripe-sync-catalog.sh'), '--env', 'prod-v3', '--domain-base', 'svc.plus', '--expected-account', 'acct_hk_fixture', '--stripe-profile', 'eu', '--price-map-output', str(eu_out)], env=hk_env, capture_output=True, text=True, timeout=20)

@@ -96,7 +96,7 @@ func (h *handler) listRegionalPools(c *gin.Context) {
 	// including administrators and operators, retain their own entitlement and
 	// team scope. Inventory visibility does not grant proxy configuration access.
 	if canViewRegionalPoolInventory(user) {
-		pools = registeredRegionalPools(h.enrollmentStatusReader(), time.Now().UTC())
+		pools = registeredRegionalPools(h.agentStatusReader, time.Now().UTC())
 	} else {
 		if blocked, err := h.proxyAccountBlocked(c.Request.Context(), user); err != nil {
 			respondError(c, 503, "network_access_unavailable", "network access is unavailable")
@@ -179,11 +179,11 @@ func registeredRegionalPools(reader agentStatusReader, now time.Time) []regional
 		if region == "" || entry == "" {
 			continue
 		}
-		resourceClass, teamID := reportedResourceClass(snapshot)
-		key := region + "\x00" + entry + "\x00" + resourceClass + "\x00" + teamID
+		resourceClass, _ := reportedResourceClass(snapshot)
+		key := region + "\x00" + entry + "\x00" + resourceClass
 		group := groups[key]
 		if group == nil {
-			pool := regionalPool{Code: region, Entry: entry, DisplayName: strings.TrimSpace(snapshot.Agent.Name), ResourceClass: resourceClass, TeamID: teamID, ClosedReasons: make([]regionalClosureReason, 0)}
+			pool := regionalPool{Code: region, Entry: entry, DisplayName: strings.TrimSpace(snapshot.Agent.Name), ResourceClass: resourceClass, ClosedReasons: make([]regionalClosureReason, 0)}
 			populateRegionalPoolRoutingMetadata(&pool, resourceClass, report, policy)
 			group = &aggregate{
 				pool:    pool,

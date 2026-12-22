@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -606,6 +607,7 @@ func TestPublicAndAdminBillingPlanEndpoints(t *testing.T) {
 // and can explicitly choose a paid Pro plan later.
 func TestOAuthProviderVerifiedEmailStartsFree(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "console.svc.plus")
 	ctx := context.Background()
 
 	memStore := store.NewMemoryStore()
@@ -617,10 +619,11 @@ func TestOAuthProviderVerifiedEmailStartsFree(t *testing.T) {
 	}
 
 	router := gin.New()
+	mail := &testEmailSender{}
 	RegisterRoutes(
 		router,
 		WithStore(memStore),
-		WithEmailSender(&testEmailSender{}),
+		WithEmailSender(mail),
 		WithOAuthProviders(map[string]auth.OAuthProvider{
 			"github": &stubOAuthProvider{profile: &auth.OAuthUserProfile{
 				ID:       "oauth-trial-1",
@@ -632,12 +635,25 @@ func TestOAuthProviderVerifiedEmailStartsFree(t *testing.T) {
 		WithOAuthFrontendURL("https://console.svc.plus"),
 	)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/github?code=test-code", nil)
+	req := startOAuthCallbackRequest(t, router, "github", "test-code", nil, "")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("oauth callback failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	location, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := postOAuthExchange(t, router, map[string]string{"exchange_code": location.Query().Get("exchange_code")}, "", 200)
+	enrollment := pending["enrollmentToken"].(string)
+	postOAuthExchange(t, router, map[string]string{"action": "send_email", "enrollment_token": enrollment}, "", 200)
+	msg, found := mail.last()
+	if !found {
+		t.Fatal("expected verification email")
+	}
+	postOAuthExchange(t, router, map[string]string{"action": "confirm_email", "enrollment_token": enrollment, "code": extractVerificationCodeFromMessage(t, msg)}, "", 200)
 
 	user, err := memStore.GetUserByEmail(ctx, "trial-oauth@example.com")
 	if err != nil {
@@ -663,7 +679,7 @@ func TestOAuthProviderVerifiedEmailStartsFree(t *testing.T) {
 		t.Fatalf("expected no trial subscription at signup, got %+v", subs)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/github?code=test-code", nil)
+	req = startOAuthCallbackRequest(t, router, "github", "test-code", nil, "")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTemporaryRedirect {

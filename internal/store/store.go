@@ -141,6 +141,9 @@ func IsMonthlyFreeQuotaLimitMember(user *User) bool {
 }
 
 func IsMonthlyQuotaLimitMember(user *User) bool {
+	if HasReviewAccess(user) {
+		return false
+	}
 	if HasSubscriptionUnlimitedOverride(user, time.Now()) {
 		return false
 	}
@@ -642,8 +645,10 @@ type AccountQuotaState struct {
 	// separate from SuspendState, which is owned by billing dunning, so an
 	// operator can pause or resume proxy traffic without changing login or
 	// accidentally clearing an arrears suspension.
-	ProxyAccessState  string     `json:"proxyAccessState"`
-	LastRatedBucketAt *time.Time `json:"lastRatedBucketAt"`
+	ProxyAccessState    string     `json:"proxyAccessState"`
+	OperatorPaused      bool       `json:"-"`
+	QuotaExhaustedPause bool       `json:"-"`
+	LastRatedBucketAt   *time.Time `json:"lastRatedBucketAt"`
 	// PeriodStart/PeriodEnd bound the current quota grant (the billing
 	// period RemainingIncludedQuota was reset for). Written by entitlement
 	// sync on grant/reset; nil until the first reset writes them.
@@ -711,6 +716,8 @@ type SchedulerDecision struct {
 
 // Store provides persistence operations for users.
 type Store interface {
+	WithAppleTx(context.Context, string, func(context.Context) error) error
+	WithAppleLock(context.Context, string, func() error) error
 	ReferralInvoiceVerificationStore
 	CreateUser(ctx context.Context, user *User) error
 	CreateUserWithReferral(ctx context.Context, user *User, referralCode string) error
@@ -718,7 +725,9 @@ type Store interface {
 	GetUserByID(ctx context.Context, id string) (*User, error)
 	GetUserByName(ctx context.Context, name string) (*User, error)
 	UpdateUser(ctx context.Context, user *User) error
-	SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string) error
+	UpdateUserGroupsWithAudit(ctx context.Context, user *User, expectedGroups []string, audit *AuditLog) error
+	RotateProxyUUIDWithAudit(ctx context.Context, user *User, allowRoot bool, audit *AuditLog) error
+	SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string, reasons ...string) error
 	CreateAdminPlanGroupPreview(ctx context.Context, preview AdminPlanGroupPreview) ([]AdminPlanGroupChange, error)
 	ApplyAdminPlanGroupBatch(ctx context.Context, batch AdminPlanGroupBatch) (changes []AdminPlanGroupChange, replayed bool, err error)
 
@@ -744,6 +753,9 @@ type Store interface {
 	ListSubscriptionExtensions(ctx context.Context, userUUID string, limit int) ([]SubscriptionExtension, error)
 	ReferralExtensionEnd(ctx context.Context, subscriptionUUID string) (time.Time, error)
 	CreateIdentity(ctx context.Context, identity *Identity) error
+	GetOAuthIdentityUserID(ctx context.Context, provider, externalID string) (string, error)
+	ListOAuthIdentitiesByUser(ctx context.Context, userID string) ([]Identity, error)
+	CreateOAuthUser(ctx context.Context, user *User, identity *Identity, referralCode string) error
 	ListUsers(ctx context.Context) ([]User, error)
 	ListUsersPage(ctx context.Context, afterID string, limit int) ([]User, error)
 	// DeleteUser archives an account and atomically records the operator audit
@@ -781,6 +793,7 @@ type Store interface {
 	ListMFARecoveryCodes(ctx context.Context, userID string, now time.Time) ([]MFARecoveryCode, error)
 	RecordMFARecoveryCodeFailure(ctx context.Context, userID string, now time.Time, maxAttempts int, lockout time.Duration) (time.Time, error)
 	RevokeMFARecoveryCodes(ctx context.Context, userID string, now time.Time) error
+	RotateReviewPassword(ctx context.Context, userID, passwordHash string, now time.Time) error
 	CompleteMFAPasswordReset(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time) error
 
 	// OAuth exchange codes are short-lived, single-use credentials. They must
@@ -788,6 +801,8 @@ type Store interface {
 	// requests can land on different service instances safely.
 	CreateOAuthExchangeCode(ctx context.Context, code, sessionToken string, sessionExpiresAt, expiresAt time.Time) error
 	ConsumeOAuthExchangeCode(ctx context.Context, code string) (sessionToken string, sessionExpiresAt time.Time, ok bool, err error)
+	ReadOAuthEnrollment(ctx context.Context, key string) (string, time.Time, bool, error)
+	UpdateOAuthEnrollment(ctx context.Context, key, previous, next string) (bool, error)
 
 	// Agent management
 	UpsertAgent(ctx context.Context, agent *Agent) error
@@ -816,6 +831,7 @@ type Store interface {
 	ListBillingLedgerByAccount(ctx context.Context, accountUUID string, limit int) ([]BillingLedgerEntry, error)
 	UpsertAccountQuotaState(ctx context.Context, state *AccountQuotaState) error
 	GetAccountQuotaState(ctx context.Context, accountUUID string) (*AccountQuotaState, error)
+	SetOperatorProxyPause(ctx context.Context, id string, paused bool, audit *AuditLog) error
 	ResetMonthlyUsage(ctx context.Context, id, actor, email, reason string, now time.Time) (*AccountQuotaState, error)
 	ResetFreeQuotaPeriod(ctx context.Context, accountUUID string, start, end, now time.Time) error
 	// ListSuspendedAccountUUIDs returns the set of accounts currently
@@ -1135,6 +1151,10 @@ func (s *memoryStore) CreateUser(ctx context.Context, user *User) error {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createUserLocked(user)
+}
+
+func (s *memoryStore) createUserLocked(user *User) error {
 	loweredEmail := strings.ToLower(strings.TrimSpace(user.Email))
 	normalizedName := strings.TrimSpace(user.Name)
 
@@ -1561,6 +1581,7 @@ func (s *memoryStore) ApplyAdminPlanGroupBatch(ctx context.Context, batch AdminP
 			} else if quota.RemainingIncludedQuota > 0 || quota.RemainingHighSpeedQuota > 0 || strings.EqualFold(strings.TrimSpace(change.PackageName), "unlimited") || strings.EqualFold(strings.TrimSpace(change.PackageName), "custom") {
 				quota.ProxyAccessState = "active"
 			}
+			quota.keepOperatorProxyPause()
 			quota.EffectiveAt = time.Now().UTC()
 		}
 		if change.SubscriptionRecord != nil {
@@ -2106,7 +2127,10 @@ func (s *memoryStore) CreateIdentity(ctx context.Context, identity *Identity) er
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createIdentityLocked(identity)
+}
 
+func (s *memoryStore) createIdentityLocked(identity *Identity) error {
 	if identity.ID == "" {
 		identity.ID = uuid.NewString()
 	}
@@ -2378,6 +2402,12 @@ func (s *memoryStore) DeleteSession(ctx context.Context, token string) error {
 func (s *memoryStore) CreateOAuthExchangeCode(ctx context.Context, code, sessionToken string, sessionExpiresAt, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
+	for key, record := range s.oauthExchangeCodes {
+		if strings.HasPrefix(key, "oauth:") && !now.Before(record.ExpiresAt) {
+			delete(s.oauthExchangeCodes, key)
+		}
+	}
 	s.oauthExchangeCodes[strings.TrimSpace(code)] = &oauthExchangeRecord{
 		SessionToken:     sessionToken,
 		SessionExpiresAt: sessionExpiresAt,

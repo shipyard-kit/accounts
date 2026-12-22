@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +107,7 @@ func (h *activeHarness) post(t *testing.T, path, token string) *httptest.Respons
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Operation-Reason", "test operation")
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 	return rec
@@ -246,14 +248,14 @@ func TestPauseDoesNotBlockLoginOrChangeAccount(t *testing.T) {
 		t.Fatal("pause modified account status")
 	}
 	state, err := h.store.GetAccountQuotaState(context.Background(), h.target.ID)
-	if err != nil || state.ProxyAccessState != "paused" {
+	if err != nil || !state.ProxyPaused() {
 		t.Fatalf("expected paused proxy state: %v", err)
 	}
 	if rec := h.post(t, "/api/auth/admin/users/"+h.target.ID+"/resume", h.adminToken); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body.String())
 	}
 	state, _ = h.store.GetAccountQuotaState(context.Background(), h.target.ID)
-	if state.ProxyAccessState != "active" {
+	if state.ProxyPaused() {
 		t.Fatal("proxy not resumed")
 	}
 }
@@ -362,6 +364,7 @@ func TestAdminManagesNonRootUsersAndProtectsRoot(t *testing.T) {
 
 	renewTargetReq := httptest.NewRequest(http.MethodPost, "/api/auth/admin/users/"+h.target.ID+"/renew-uuid", bytes.NewReader(renewBody))
 	renewTargetReq.Header.Set("Content-Type", "application/json")
+	renewTargetReq.Header.Set("X-Operation-Reason", "test rotation")
 	renewTargetReq.Header.Set("Authorization", "Bearer "+h.adminToken)
 	renewTargetRec := httptest.NewRecorder()
 	h.router.ServeHTTP(renewTargetRec, renewTargetReq)
@@ -378,5 +381,126 @@ func TestAdminManagesNonRootUsersAndProtectsRoot(t *testing.T) {
 	h.router.ServeHTTP(createRec, createReq)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("expected admin creating custom non-root user to succeed, got %d: %s", createRec.Code, createRec.Body.String())
+	}
+}
+
+func TestAdminProxyChangeValidatesReasonAndRecordsAudit(t *testing.T) {
+	h := newActiveHarness(t)
+	path := "/api/auth/admin/users/" + h.target.ID + "/pause"
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"reason":" "}`))
+	req.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing reason: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"reason":"测试 50%"}`))
+	req.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
+	}
+	entries, err := h.store.ListAuditLogs(context.Background(), store.AuditLogFilter{
+		TargetUUID: h.target.ID, ActionPrefix: "admin.user.proxy.pause",
+	})
+	if err != nil || len(entries) != 1 || entries[0].ActorUUID == "" || entries[0].Details["reason"] != "测试 50%" {
+		t.Fatalf("unexpected audit: %+v, %v", entries, err)
+	}
+}
+
+func TestListUsersIncludesSubscriptionSummary(t *testing.T) {
+	h := newActiveHarness(t)
+	ctx := context.Background()
+
+	// Create a Stripe/table active subscription for target user.
+	if err := h.store.UpsertSubscription(ctx, &store.Subscription{
+		ID:         "sub-list-active-year",
+		UserID:     h.target.ID,
+		Provider:   "stripe",
+		Kind:       "subscription",
+		PlanID:     "PLUS-YEARLY",
+		ExternalID: "sub_ext_year",
+		Status:     "active",
+	}); err != nil {
+		t.Fatalf("UpsertSubscription: %v", err)
+	}
+
+	// Create a second user with a paid PLUS subscriptionRecord (no subscriptions row).
+	recordUser := &store.User{
+		ID:            "record-plus-user",
+		Name:          "record-plus-user",
+		Email:         "record-plus@example.com",
+		EmailVerified: true,
+		Active:        true,
+		Role:          store.RoleUser,
+		Groups:        []string{store.MonthlyPlusQuotaLimitGroup},
+	}
+	if err := h.store.CreateUser(ctx, recordUser); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	changes := []store.AdminPlanGroupChange{{
+		UserID:             recordUser.ID,
+		PlanID:             store.BillingPlanPlus,
+		ExpectedGroups:     recordUser.Groups,
+		Groups:             []string{store.MonthlyPlusQuotaLimitGroup},
+		IncludedQuotaBytes: 20 << 30,
+		SetEntitlement:     true,
+		SubscriptionRecord: &store.SubscriptionRecord{
+			UserID:           recordUser.ID,
+			PlanCode:         "PLUS",
+			SubscriptionType: "month",
+			PaymentStatus:    "paid",
+		},
+	}}
+	if _, err := h.store.CreateAdminPlanGroupPreview(ctx, store.AdminPlanGroupPreview{
+		RequestID: "req-list-users-record",
+		TokenHash: "tok-list-users-record",
+		ActorUUID: h.root.ID,
+		Reason:    "test list users subscription summary",
+		ExpiresAt: time.Now().Add(time.Hour),
+		Changes:   changes,
+	}); err != nil {
+		t.Fatalf("CreateAdminPlanGroupPreview: %v", err)
+	}
+	if _, _, err := h.store.ApplyAdminPlanGroupBatch(ctx, store.AdminPlanGroupBatch{
+		RequestID:        "req-list-users-record",
+		PreviewTokenHash: "tok-list-users-record",
+		ActorUUID:        h.root.ID,
+		Reason:           "test list users subscription summary",
+		ExpectedUserIDs:  []string{recordUser.ID},
+		Changes:          changes,
+	}); err != nil {
+		t.Fatalf("ApplyAdminPlanGroupBatch: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/users", nil)
+	req.Header.Set("Authorization", "Bearer "+h.adminToken)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list users failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var items []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("decode list users: %v", err)
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range items {
+		if id, ok := item["id"].(string); ok {
+			byID[id] = item
+		}
+	}
+
+	if got := byID[h.target.ID]; got["subscriptionActive"] != true || got["subscriptionKind"] != "year" {
+		t.Fatalf("expected target subscriptionActive=true kind=year, got %+v", got)
+	}
+	if got := byID[recordUser.ID]; got["subscriptionActive"] != true || got["subscriptionKind"] != "month" {
+		t.Fatalf("expected recordUser subscriptionActive=true kind=month, got %+v", got)
+	}
+	if got := byID[h.root.ID]; got["subscriptionActive"] != false {
+		t.Fatalf("expected root subscriptionActive=false, got %+v", got)
 	}
 }

@@ -9,67 +9,44 @@
 products:
   - key: plus
     name: "Plus"
-    description: "Plus 订阅用户：20元/20GB/月 或 30元/30GB/月 · Media-Pool 共享资源池 · 无年付折扣"
+    description: "Plus 订阅用户：25元/30GB/月 (HK) 或 35元/60GB/月 (US) · Media-Pool 共享资源池 · 无年付折扣"
     prices:
-      - key: plus                    # gitleaks:allow
+      - key: plus-go-hk-20-2026       # gitleaks:allow
         plan_id: PLUS
-        unit_amount: 2000            # ¥20.00 / 月 · 20 GB
+        unit_amount: 2000            # ¥20.00 / 月 · 30 GB
         currency: cny
         recurring_interval: month
         stripe_profile: hk
         business_line: hk_apac_plus
         reconciliation_tag: FIN-HK-PLUS-APAC
         region_scope: JP,PH,APAC
-      - key: plus-monthly-2026       # gitleaks:allow
+      - key: plus-us-39-2026          # gitleaks:allow
         plan_id: PLUS-MONTHLY-2026
-        unit_amount: 3000            # ¥30.00 / 月 · 30 GB
+        unit_amount: 3900            # ¥39.00 / 月 · 60 GB
         currency: cny
         recurring_interval: month
         stripe_profile: us
-        business_line: us_edge_plus30
-        reconciliation_tag: FIN-US-PLUS30-EDGE
+        business_line: us_edge_plus60
+        reconciliation_tag: FIN-US-PLUS60-EDGE
         region_scope: US
 
   - key: pro
     name: "Pro"
-    description: "Pro 订阅用户：50元/月 或 500元/年 · 30GB 高速流量池 + 50GB VPS 流量池"
+    description: "Pro 订阅用户：59元/月 · 30GB云主机流量 + 60GB VPS流量"
     prices:
-      - key: pro-monthly-v2          # gitleaks:allow
+      - key: pro-us-59-2026           # gitleaks:allow
         plan_id: PRO-MONTHLY-V2
-        unit_amount: 5000            # ¥50.00 / 月
+        unit_amount: 5900            # ¥59.00 / 月
         currency: cny
         recurring_interval: month
         stripe_profile: us
         business_line: us_edge_pro
         reconciliation_tag: FIN-US-PRO-EDGE
         region_scope: US
-      - key: pro-yearly-v2           # gitleaks:allow
-        plan_id: PRO-YEARLY-V2
-        unit_amount: 50000           # ¥500.00 / 年
-        currency: cny
-        recurring_interval: year
-        stripe_profile: us
-        business_line: us_edge_pro
-        reconciliation_tag: FIN-US-PRO-EDGE
-        region_scope: US
-
-  - key: custom-node
-    name: "定制节点"
-    description: "定制节点订阅用户：80元/月 · 独享IP · 独享节点 · 每个月免费更换一次，再次更换10元/次"
-    prices:
-      - key: custom-node-monthly-2026 # gitleaks:allow
-        plan_id: CUSTOM-NODE-MONTHLY-2026
-        unit_amount: 8000             # ¥80.00 / 月
-        currency: cny
-        recurring_interval: month
-        stripe_profile: hk
-        business_line: hk_apac_custom
-        reconciliation_tag: FIN-HK-CUSTOM-APAC
-        region_scope: JP,PH,APAC
 
   - key: custom-ai-consult
-    name: "开源解决方案/AI工具咨询"
-    description: "面向非订阅用户的付费服务：100元/小时/次（支持：MacOS Windows Linux IOS Android，不支持：国产华为纯血鸿蒙系统）"
+    name: "Custom 节点和咨询"
+    description: "Custom 节点和咨询：100元/小时/次（支持：MacOS Windows Linux IOS Android，不支持：国产华为纯血鸿蒙系统）"
     prices:
       - key: custom-ai-consult-2026  # gitleaks:allow
         plan_id: CUSTOM-AI-CONSULT-2026

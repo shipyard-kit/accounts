@@ -217,9 +217,6 @@ func TestDualBucketProGateMatrix(t *testing.T) {
 	if exhausted, err := h.quotaExhaustedForAgentScope(ctx, customZero, agentproto.UserScope{ResourceClass: agentResourceCustom}, []string{"resource:custom"}); err != nil || exhausted {
 		t.Fatalf("Custom whitelist must never be quota-exhausted: exhausted=%v err=%v", exhausted, err)
 	}
-	if exhausted, err := h.quotaExhaustedForAgentScope(ctx, customZero, agentproto.UserScope{ResourceClass: agentResourceTeam, TeamID: "alpha"}, []string{"team:alpha"}); err != nil || exhausted {
-		t.Fatalf("Team scope must never be quota-exhausted: exhausted=%v err=%v", exhausted, err)
-	}
 	customClients, _, err := h.authorizedAgentClients(ctx, []string{"resource:custom"})
 	if err != nil {
 		t.Fatalf("authorizedAgentClients custom: %v", err)

@@ -150,7 +150,8 @@ func (h *handler) createCustomUser(c *gin.Context) {
 }
 
 func (h *handler) pauseUser(c *gin.Context) {
-	if _, ok := h.requireAdminPermission(c, permissionAdminUsersPause); !ok {
+	actor, ok := h.requireAdminPermission(c, permissionAdminUsersPause)
+	if !ok {
 		return
 	}
 
@@ -169,21 +170,23 @@ func (h *handler) pauseUser(c *gin.Context) {
 		return
 	}
 
-	state := &store.AccountQuotaState{AccountUUID: user.ID, ThrottleState: "normal", SuspendState: "active", ProxyAccessState: "paused"}
-	if existing, err := h.store.GetAccountQuotaState(c.Request.Context(), user.ID); err == nil && existing != nil {
-		state = existing
-		state.ProxyAccessState = "paused"
+	reason, ok := readAccessOperationReason(c)
+	if !ok {
+		return
 	}
-	if err := h.store.UpsertAccountQuotaState(c.Request.Context(), state); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.proxy.pause", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, nil, nil)}
+	if err := h.store.SetOperatorProxyPause(c.Request.Context(), user.ID, true, audit); err != nil {
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to pause proxy access")
 		return
 	}
+	h.invalidateAgentUsersCache()
 
 	c.JSON(http.StatusOK, gin.H{"message": "vless access paused"})
 }
 
 func (h *handler) resumeUser(c *gin.Context) {
-	if _, ok := h.requireAdminPermission(c, permissionAdminUsersResume); !ok {
+	actor, ok := h.requireAdminPermission(c, permissionAdminUsersResume)
+	if !ok {
 		return
 	}
 
@@ -202,15 +205,16 @@ func (h *handler) resumeUser(c *gin.Context) {
 		return
 	}
 
-	state := &store.AccountQuotaState{AccountUUID: user.ID, ThrottleState: "normal", SuspendState: "active", ProxyAccessState: "active"}
-	if existing, err := h.store.GetAccountQuotaState(c.Request.Context(), user.ID); err == nil && existing != nil {
-		state = existing
-		state.ProxyAccessState = "active"
-	}
-	if err := h.store.UpsertAccountQuotaState(c.Request.Context(), state); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.proxy.resume", ActorUUID: actor.ID, Details: auditDetails(user.ID, "reason omitted by caller", nil, nil)}
+	if err := h.store.SetOperatorProxyPause(c.Request.Context(), user.ID, false, audit); err != nil {
+		if errors.Is(err, store.ErrProxyQuotaExhausted) {
+			respondError(c, http.StatusConflict, "quota_exhausted", "proxy access is paused by exhausted quota; reset or adjust quota to restore access")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to resume proxy access")
 		return
 	}
+	h.invalidateAgentUsersCache()
 
 	c.JSON(http.StatusOK, gin.H{"message": "vless access resumed"})
 }

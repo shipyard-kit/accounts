@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const FullBusinessVersion = 2026120501
+const FullBusinessVersion = 2026122101
 const FullBusinessBillingSHA256 = "a7133f3ef2ea9013a055cfd1442a7488d2b837f289e0f5d9b61624d4fde9bc53"
 const fullBusinessBatch = 1000
 
@@ -659,6 +659,39 @@ func validateBusinessTargetCatalog(ctx context.Context, tx *sql.Tx, name string,
 // These nullable fields were introduced by 2026091301. An older source that
 // never had the columns has no values to preserve; use that migration's NULL
 // defaults without changing subscriptions, quota, ledger or existing fields.
+func absentProxyPauseProvenance(table string, column businessColumn) bool {
+	return table == "account_quota_states" && column.Type == "boolean" &&
+		(column.Name == "operator_paused" || column.Name == "quota_exhausted_pause")
+}
+
+func absentEmailOnboardingAutomation(table string, column businessColumn) bool {
+	if table != "email_onboarding_steps" {
+		return false
+	}
+	switch column.Name {
+	case "subject_en", "body_en", "action_label_en":
+		return column.Type == "text" && !column.Nullable
+	case "max_age_hours":
+		return column.Type == "bigint" && !column.Nullable
+	case "skip_paid_subscribers":
+		return column.Type == "boolean" && !column.Nullable
+	}
+	return false
+}
+
+func absentEmailManagementSlack(table string, column businessColumn) bool {
+	if table != "email_management_settings" {
+		return false
+	}
+	switch column.Name {
+	case "slack_invite_url":
+		return column.Type == "text" && !column.Nullable
+	case "slack_invite_expires_at":
+		return column.Type == "timestamp with time zone" && column.Nullable
+	}
+	return false
+}
+
 func absentNativeUserMetadata(c businessColumn) bool {
 	switch c.Name {
 	case "subscription_valid_from", "subscription_valid_until", "last_active_at", "archived_at":
@@ -700,7 +733,8 @@ func validateBusinessSourceColumns(name string, source []ColumnDefinition, targe
 		delete(expected, c.Name)
 	}
 	for key, column := range expected {
-		if absentBlacklistUUID(name, column) {
+		if absentBlacklistUUID(name, column) || absentProxyPauseProvenance(name, column) ||
+			absentEmailOnboardingAutomation(name, column) || absentEmailManagementSlack(name, column) {
 			continue
 		}
 		if name == "finance_invoices" && absentNativeInvoicePeriod(column) && absentNativeInvoicePeriod(expected["service_period_start"]) && absentNativeInvoicePeriod(expected["service_period_end"]) {
@@ -840,6 +874,29 @@ func projectBusinessRow(name string, row rawRow, source []ColumnDefinition, tabl
 	}
 	for _, c := range table.Columns {
 		if _, ok := row[c.Name]; !ok {
+			if absentProxyPauseProvenance(name, c) {
+				row[c.Name] = json.RawMessage("false")
+				continue
+			}
+			if absentEmailOnboardingAutomation(name, c) {
+				switch c.Name {
+				case "max_age_hours":
+					row[c.Name] = json.RawMessage("0")
+				case "skip_paid_subscribers":
+					row[c.Name] = json.RawMessage("false")
+				default:
+					row[c.Name] = json.RawMessage(`""`)
+				}
+				continue
+			}
+			if absentEmailManagementSlack(name, c) {
+				if c.Name == "slack_invite_expires_at" {
+					row[c.Name] = json.RawMessage("null")
+				} else {
+					row[c.Name] = json.RawMessage(`""`)
+				}
+				continue
+			}
 			if absentBlacklistUUID(name, c) {
 				var email string
 				if json.Unmarshal(row["email"], &email) != nil || bytes.Equal(row["email"], []byte("null")) {

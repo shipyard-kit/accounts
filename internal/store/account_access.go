@@ -53,7 +53,7 @@ func activeStateAudit(id, actor string, before, active bool) *AuditLog {
 	if active {
 		action = "account.user.activated"
 	}
-	return &AuditLog{UUID: uuid.NewString(), Action: action, ActorUUID: actor, CreatedAt: time.Now().UTC(), Details: map[string]any{"targetAccountUuid": id, "before": map[string]any{"active": before}, "after": map[string]any{"active": active}, "method": "administrator"}}
+	return &AuditLog{UUID: uuid.NewString(), Action: action, ActorUUID: actor, CreatedAt: time.Now().UTC(), Details: map[string]any{"targetAccountUuid": id, "target_uuid": id, "before": map[string]any{"active": before}, "after": map[string]any{"active": active}, "method": "administrator"}}
 }
 
 func reactivatedAccountAudit(id, actor, transitionID string, beforeActive bool, fromState string, at time.Time) *AuditLog {
@@ -78,7 +78,7 @@ func reactivatedAccountAudit(id, actor, transitionID string, beforeActive bool, 
 	}
 }
 
-func (s *memoryStore) SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string) error {
+func (s *memoryStore) SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string, reasons ...string) error {
 	if strings.TrimSpace(actor) == "" {
 		return errors.New("administrator actor required")
 	}
@@ -98,6 +98,9 @@ func (s *memoryStore) SetUserActiveWithAudit(ctx context.Context, id string, act
 		now := time.Now().UTC()
 		transitionID := uuid.NewString()
 		entry := reactivatedAccountAudit(id, actor, transitionID, user.Active, "archived", now)
+		if len(reasons) > 0 {
+			entry.Details["reason"] = reasons[0]
+		}
 		user.Active = true
 		user.ArchivedAt = nil
 		user.LastActiveAt = &now
@@ -109,13 +112,16 @@ func (s *memoryStore) SetUserActiveWithAudit(ctx context.Context, id string, act
 		return nil
 	}
 	entry := activeStateAudit(id, actor, user.Active, active)
+	if len(reasons) > 0 {
+		entry.Details["reason"] = reasons[0]
+	}
 	user.Active = active
 	user.UpdatedAt = entry.CreatedAt
 	s.auditLogs = append(s.auditLogs, entry)
 	return nil
 }
 
-func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string) error {
+func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, active bool, actor string, reasons ...string) error {
 	if strings.TrimSpace(actor) == "" {
 		return errors.New("administrator actor required")
 	}
@@ -160,6 +166,9 @@ func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, a
 			transitionID = uuid.NewString()
 		}
 		entry := reactivatedAccountAudit(id, actor, transitionID, before, fromState, now)
+		if len(reasons) > 0 {
+			entry.Details["reason"] = reasons[0]
+		}
 		details, err := json.Marshal(entry.Details)
 		if err != nil {
 			return err
@@ -193,7 +202,7 @@ func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, a
 				    account_lifecycle_transition_id = $4
 				WHERE uuid = $5`
 			}
-			if _, err := tx.ExecContext(ctx, updateSQL, now, actor, "administrator reactivation", transitionID, id); err != nil {
+			if _, err := tx.ExecContext(ctx, updateSQL, now, actor, entry.Details["reason"], transitionID, id); err != nil {
 				return err
 			}
 			if fromState != "active" {
@@ -201,7 +210,7 @@ func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, a
 					INSERT INTO public.account_lifecycle_events
 					  (transition_id, user_uuid, from_state, to_state, actor_type, actor_ref, reason, metadata, occurred_at)
 					VALUES ($1, $2, $3, 'active', 'admin', $4, $5, $6, $7)`,
-					transitionID, id, fromState, actor, "administrator reactivation", details, now); err != nil {
+					transitionID, id, fromState, actor, entry.Details["reason"], details, now); err != nil {
 					return err
 				}
 			}
@@ -230,6 +239,9 @@ func (s *postgresStore) SetUserActiveWithAudit(ctx context.Context, id string, a
 		return err
 	}
 	entry := activeStateAudit(id, actor, before, active)
+	if len(reasons) > 0 {
+		entry.Details["reason"] = reasons[0]
+	}
 	details, err := json.Marshal(entry.Details)
 	if err != nil {
 		return err

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"account/internal/store"
+	"errors"
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"strings"
@@ -37,6 +39,14 @@ func (h *handler) adminResetMonthlyUsage(c *gin.Context) {
 		return
 	}
 	q, err := h.store.ResetMonthlyUsage(c.Request.Context(), user.ID, actor.ID, user.Email, reason, time.Now().UTC())
+	if errors.Is(err, store.ErrMonthlyResetBoundary) {
+		respondError(c, 409, "usage_reset_month_boundary", "retry reset in the next UTC month")
+		return
+	}
+	if errors.Is(err, store.ErrMonthlyResetTrial) {
+		respondError(c, 409, "usage_reset_trial_ineligible", "one-time trial allowance cannot be reset")
+		return
+	}
 	if err != nil {
 		respondError(c, 409, "usage_reset_failed", "account quota could not be reset; refresh account and retry")
 		return

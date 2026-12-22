@@ -12,17 +12,15 @@ import (
 	"account/internal/store"
 )
 
-const agentResourceTeam = "team"
-
 // effectiveAgentResourceClass is the single control-plane decision used when
-// rendering a subscription path. Team access wins over personal plans;
-// custom whitelist wins over public tiers; active one-time trial accounts get
-// access to all public pools (Media-Pool + Pro-EC2-Pool); otherwise the billing
-// package selects Pro, quota groups select Plus, and Free/Whitelist falls back
-// to Media-Pool only. The agent independently enforces this scope.
-func effectiveAgentResourceClass(access networkAccess, user *store.User, packageName string) string {
-	if access.Mode == "dedicated" {
-		return agentResourceTeam
+// rendering a subscription path. Custom whitelist wins over public tiers;
+// active one-time trial accounts get access to all public pools
+// (Media-Pool + Pro-EC2-Pool); otherwise the billing package selects Pro, quota
+// groups select Plus, and Free/Whitelist falls back to Media-Pool only. The
+// agent independently enforces this scope.
+func effectiveAgentResourceClass(_ networkAccess, user *store.User, packageName string) string {
+	if store.HasReviewAccess(user) {
+		return agentResourcePro
 	}
 	if isCustomDedicatedUser(user, packageName) {
 		return agentResourceCustom
@@ -66,9 +64,11 @@ func poolXHTTPPath(basePath, _ string) string {
 }
 
 func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *store.User, packageName string, now time.Time) []regionalPool {
+	if store.ReviewAccessDisabled(user) {
+		return nil
+	}
 	wantClass := effectiveAgentResourceClass(access, user, packageName)
-	wantTeam := strings.TrimSpace(access.TeamID)
-	customAllowed := wantClass == agentResourceCustom || (access.Mode != "dedicated" && isCustomDedicatedUser(user, packageName))
+	customAllowed := wantClass == agentResourceCustom || isCustomDedicatedUser(user, packageName)
 	if reader == nil {
 		return nil
 	}
@@ -81,7 +81,7 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 	groups := map[string]*aggregate{}
 	for _, snapshot := range reader.Statuses() {
 		report := snapshot.Report
-		resourceClass, teamID := reportedResourceClass(snapshot)
+		resourceClass, _ := reportedResourceClass(snapshot)
 		if resourceClass == "" {
 			continue
 		}
@@ -92,7 +92,6 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 		}
 		tempFreeAllowed := resourceClass == agentResourceCustom &&
 			scopeValid &&
-			access.Mode != "dedicated" &&
 			wantClass == agentResourceFree &&
 			snapshot.Agent.NodeID != "" &&
 			len(customEmails) > 0 &&
@@ -105,6 +104,9 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 		}
 		region := strings.ToLower(strings.TrimSpace(report.Xray.Region))
 		entry := regionalEntryHost(report.Xray.EntryPoint)
+		if store.HasReviewAccess(user) && (!reviewNodeAllowed(reviewNodeKey(snapshot.Agent.NodeID, snapshot.Agent.ID), resourceClass) || !strings.EqualFold(entry, reviewEntry)) {
+			continue
+		}
 		if region == "" || entry == "" {
 			continue
 		}
@@ -112,9 +114,7 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 		isCustomPool := resourceClass == agentResourceCustom ||
 			strings.EqualFold(strings.TrimSpace(report.Xray.RoutingPool), routingpolicy.RoutingPoolCustomDedicated)
 		var classAllowed bool
-		if resourceClass == agentResourceTeam {
-			classAllowed = wantClass == agentResourceTeam && wantTeam != "" && teamID == wantTeam
-		} else if isCustomPool {
+		if isCustomPool {
 			if isTrial {
 				classAllowed = false
 			} else if resourceClass == agentResourceCustom {
@@ -125,16 +125,16 @@ func regionalPoolsForUser(reader agentStatusReader, access networkAccess, user *
 				}
 			}
 		} else {
-			publicEmailOverride := agentproto.PublicResourceClass(resourceClass) && access.Mode != "dedicated" && publicUnionEmailMatches(snapshot.Agent.Groups, user)
+			publicEmailOverride := agentproto.PublicResourceClass(resourceClass) && publicUnionEmailMatches(snapshot.Agent.Groups, user)
 			classAllowed = publicAgentResourceClassAllows(resourceClass, wantClass) || publicEmailOverride
 		}
 		if !classAllowed {
 			continue
 		}
-		key := region + "\x00" + entry + "\x00" + resourceClass + "\x00" + teamID
+		key := region + "\x00" + entry + "\x00" + resourceClass
 		group := groups[key]
 		if group == nil {
-			pool := regionalPool{Private: resourceClass == agentResourceCustom && len(customEmails) > 0, Code: region, Entry: entry, DisplayName: strings.TrimSpace(snapshot.Agent.Name), ResourceClass: resourceClass, TeamID: teamID, ClosedReasons: make([]regionalClosureReason, 0)}
+			pool := regionalPool{Private: resourceClass == agentResourceCustom && len(customEmails) > 0, Code: region, Entry: entry, DisplayName: strings.TrimSpace(snapshot.Agent.Name), ResourceClass: resourceClass, ClosedReasons: make([]regionalClosureReason, 0)}
 			populateRegionalPoolRoutingMetadata(&pool, resourceClass, report, policy)
 			group = &aggregate{pool: pool, ids: map[string]bool{}, reasons: map[regionalClosureReason]bool{}}
 			groups[key] = group

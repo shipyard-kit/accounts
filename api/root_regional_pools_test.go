@@ -91,11 +91,14 @@ func TestRegionalPoolsRootInventoryDoesNotExpandUserScope(t *testing.T) {
 		"root":        {"alpha.example.test", "beta.example.test", "closed.example.test", "free.example.test", "plus.example.test", "public.example.test"},
 		"admin":       {"closed.example.test", "free.example.test", "public.example.test"},
 		"operator":    {"closed.example.test", "free.example.test", "public.example.test"},
-		"admin-alpha": {"alpha.example.test"},
+		"admin-alpha": {"closed.example.test", "free.example.test", "public.example.test"},
 		"free":        {"free.example.test", "public.example.test"},
 		"plus":        {"free.example.test", "plus.example.test", "public.example.test"},
 		"pro":         {"free.example.test", "plus.example.test", "public.example.test"},
-		"alpha":       {"alpha.example.test"}, "beta": {"beta.example.test"}, "removed": {}, "blocked": {},
+		"alpha":       {"free.example.test", "public.example.test"},
+		"beta":        {"free.example.test", "public.example.test"},
+		"removed":     {"free.example.test", "public.example.test"},
+		"blocked":     {},
 	}
 
 	for name, entries := range want {

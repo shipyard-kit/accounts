@@ -110,6 +110,7 @@ func (h *handler) adminListMFAResets(c *gin.Context) {
 	}
 	requests, err := h.store.ListMFAResetRequests(c.Request.Context())
 	if err != nil {
+		slog.Error("failed to list MFA reset requests", "err", err)
 		respondError(c, 503, "recovery_unavailable", "recovery queue unavailable")
 		return
 	}

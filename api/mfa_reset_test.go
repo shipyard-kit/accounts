@@ -2,9 +2,12 @@ package api
 
 import (
 	"account/internal/store"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"github.com/gin-gonic/gin"
 	"github.com/pquerna/otp/totp"
 	"net/http"
@@ -132,5 +135,56 @@ func TestPaymentDoesNotRequireMFA(t *testing.T) {
 		if w.Code != 503 || !strings.Contains(w.Body.String(), "stripe_not_configured") {
 			t.Fatalf("payment blocked before provider validation: %s %d %s", path, w.Code, w.Body.String())
 		}
+	}
+}
+
+type failingMFAResetListStore struct {
+	store.Store
+	err error
+}
+
+func (s *failingMFAResetListStore) ListMFAResetRequests(ctx context.Context) ([]store.MFAResetRequest, error) {
+	return nil, s.err
+}
+
+func TestAdminListMFAResetsLogsStoreErrorAndReturns503(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	base := store.NewMemoryStore()
+	root := &store.User{Name: "Root", Email: "root-err@example.invalid", EmailVerified: true, Active: true, Role: store.RoleRoot}
+	if err := base.CreateUser(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.CreateSession(ctx, root.ID, root.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	st := &failingMFAResetListStore{
+		Store: base,
+		err:   errors.New("ERROR: relation \"public.mfa_reset_requests\" does not exist (SQLSTATE 42P01)"),
+	}
+
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/admin/mfa-recovery", nil)
+	req.Header.Set("Authorization", "Bearer "+root.ID)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "recovery_unavailable") {
+		t.Fatalf("expected recovery_unavailable in body, got %s", w.Body.String())
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "failed to list MFA reset requests") || !strings.Contains(logged, "42P01") {
+		t.Fatalf("expected underlying store error in logs, got: %s", logged)
 	}
 }

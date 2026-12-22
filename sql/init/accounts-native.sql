@@ -6,7 +6,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 --
 
 
--- Dumped from database version 17.11 (Homebrew)
+-- Dumped from database version 17.11 (Debian 17.11-1.pgdg13+2)
 -- Dumped by pg_dump version 17.11 (Homebrew)
 
 SET idle_in_transaction_session_timeout = 0;
@@ -43,6 +43,121 @@ BEGIN
     NEW.version := COALESCE(OLD.version, 0) + 1;
   END IF;
   RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: expire_account_monthly_usage_reset(uuid, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.expire_account_monthly_usage_reset(target uuid, dual_bucket boolean) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.account_quota_states WHERE account_uuid = target AND period_end <= now()) THEN
+        RETURN;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(target::text, 0));
+    WITH bounds AS (
+        SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start_at,
+               (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC' AS end_at
+    ), usage AS (
+        SELECT COALESCE(SUM(GREATEST(total_bytes, 0)) FILTER
+                   (WHERE NOT dual_bucket OR routing_pool <> 'Pro-EC2-Pool'), 0) AS included,
+               COALESCE(SUM(GREATEST(total_bytes, 0)) FILTER
+                   (WHERE dual_bucket AND routing_pool = 'Pro-EC2-Pool'), 0) AS high_speed
+        FROM public.traffic_minute_buckets b, bounds
+        WHERE b.account_uuid = target AND b.rating_status <> 'exempt'
+          AND b.bucket_start >= bounds.start_at AND b.bucket_start < bounds.end_at
+    ), allowance AS (
+        SELECT GREATEST(0, p.included_quota_bytes - usage.included) AS included,
+               GREATEST(0, p.high_speed_quota_bytes - usage.high_speed) AS high_speed,
+               p.package_name
+        FROM public.account_billing_profiles p, usage WHERE p.account_uuid = target
+    )
+    UPDATE public.account_quota_states q SET
+        remaining_included_quota = allowance.included,
+        remaining_high_speed_quota = allowance.high_speed,
+        proxy_access_state = CASE WHEN q.quota_exhausted_pause AND lower(trim(allowance.package_name)) <> 'paused'
+            AND (allowance.included > 0 OR (dual_bucket AND allowance.high_speed > 0))
+            THEN 'active' ELSE q.proxy_access_state END,
+        quota_exhausted_pause = q.quota_exhausted_pause AND
+            (lower(trim(allowance.package_name)) = 'paused'
+                OR (allowance.included <= 0 AND (NOT dual_bucket OR allowance.high_speed <= 0))),
+        period_start = bounds.start_at, period_end = bounds.end_at, effective_at = now(), updated_at = now()
+    FROM allowance, bounds
+    WHERE q.account_uuid = target AND q.period_end <= now()
+      AND EXISTS (
+        SELECT 1 FROM public.audit_logs a
+        WHERE a.action = 'admin.monthly_usage.reset' AND a.details->>'target_uuid' = target::text
+          AND (CASE WHEN a.action = 'admin.monthly_usage.reset' THEN (a.details->'after'->>'period_start')::timestamptz END) = q.period_start
+          AND (CASE WHEN a.action = 'admin.monthly_usage.reset' THEN (a.details->'after'->>'period_end')::timestamptz END) = q.period_end
+    );
+END;
+$$;
+
+
+--
+-- Name: guard_pending_account_credentials(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.guard_pending_account_credentials() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  lifecycle_state text;
+BEGIN
+  IF TG_TABLE_NAME = 'bridge_credentials' THEN
+    IF NEW.status <> 'active' THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  SELECT u.account_lifecycle_state INTO lifecycle_state
+  FROM public.users u WHERE u.uuid = NEW.user_uuid FOR KEY SHARE;
+  IF lifecycle_state = 'deletion_pending' THEN
+    RAISE EXCEPTION 'account deletion is pending'
+      USING ERRCODE = '23514', CONSTRAINT = 'users_deletion_pending_lock';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: guard_pending_account_deletion(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.guard_pending_account_deletion() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF OLD.account_lifecycle_state = 'deletion_pending'
+      AND (NEW.active OR NEW.account_lifecycle_state <> OLD.account_lifecycle_state) THEN
+    RAISE EXCEPTION 'account deletion is pending'
+      USING ERRCODE = '23514', CONSTRAINT = 'users_deletion_pending_lock';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: keep_operator_proxy_pause(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.keep_operator_proxy_pause() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.proxy_access_state <> 'paused' THEN
+        NEW.quota_exhausted_pause := false;
+    END IF;
+    IF NEW.operator_paused THEN
+        NEW.proxy_access_state := 'paused';
+    END IF;
+    RETURN NEW;
 END;
 $$;
 
@@ -248,7 +363,9 @@ CREATE TABLE public.account_quota_states (
     arrears_since timestamp with time zone,
     period_start timestamp with time zone,
     period_end timestamp with time zone,
-    remaining_high_speed_quota bigint DEFAULT 0 NOT NULL
+    remaining_high_speed_quota bigint DEFAULT 0 NOT NULL,
+    operator_paused boolean DEFAULT false NOT NULL,
+    quota_exhausted_pause boolean DEFAULT false NOT NULL
 );
 
 
@@ -447,7 +564,9 @@ CREATE TABLE public.email_management_settings (
     contact_email text NOT NULL,
     console_url text NOT NULL,
     updated_by text NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    slack_invite_url text DEFAULT ''::text NOT NULL,
+    slack_invite_expires_at timestamp with time zone
 );
 
 
@@ -466,7 +585,12 @@ CREATE TABLE public.email_onboarding_steps (
     delay_hours bigint NOT NULL,
     activated_at timestamp with time zone NOT NULL,
     updated_by text NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    subject_en text DEFAULT ''::text NOT NULL,
+    body_en text DEFAULT ''::text NOT NULL,
+    action_label_en text DEFAULT ''::text NOT NULL,
+    max_age_hours bigint DEFAULT 0 NOT NULL,
+    skip_paid_subscribers boolean DEFAULT false NOT NULL
 );
 
 
@@ -1676,7 +1800,7 @@ CREATE TABLE public.users (
     account_lifecycle_reason text,
     account_lifecycle_transition_id uuid,
     CONSTRAINT users_account_lifecycle_state_ck CHECK ((account_lifecycle_state = ANY (ARRAY['active'::text, 'archived'::text, 'self_cancelled'::text, 'reactivation_pending'::text, 'deletion_pending'::text]))),
-    CONSTRAINT users_deletion_pending_inactive_ck CHECK (account_lifecycle_state <> 'deletion_pending' OR NOT active),
+    CONSTRAINT users_deletion_pending_inactive_ck CHECK (((account_lifecycle_state <> 'deletion_pending'::text) OR (NOT active))),
     CONSTRAINT users_subscription_validity_order_ck CHECK (((subscription_valid_from IS NULL) OR (subscription_valid_until IS NULL) OR (subscription_valid_until >= subscription_valid_from)))
 );
 
@@ -3373,6 +3497,13 @@ CREATE TRIGGER account_lifecycle_events_no_truncate_trg BEFORE TRUNCATE ON publi
 
 
 --
+-- Name: bridge_credentials bridge_credentials_deletion_pending_lock; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER bridge_credentials_deletion_pending_lock BEFORE INSERT OR UPDATE OF user_uuid, status, token_hash ON public.bridge_credentials FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_credentials();
+
+
+--
 -- Name: finance_invoices finance_invoice_subscription_owner; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -3450,6 +3581,13 @@ CREATE TRIGGER finance_refunds_no_truncate BEFORE TRUNCATE ON public.finance_ref
 
 
 --
+-- Name: account_quota_states keep_operator_proxy_pause; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER keep_operator_proxy_pause BEFORE INSERT OR UPDATE ON public.account_quota_states FOR EACH ROW EXECUTE FUNCTION public.keep_operator_proxy_pause();
+
+
+--
 -- Name: referral_campaign_revisions referral_campaign_revisions_append_only; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -3475,6 +3613,13 @@ CREATE TRIGGER referral_reward_campaign_snapshot AFTER INSERT ON public.referral
 --
 
 CREATE TRIGGER referral_verified_invoices_append_only BEFORE DELETE OR UPDATE ON public.referral_verified_invoices FOR EACH ROW EXECUTE FUNCTION public.reject_referral_campaign_mutation();
+
+
+--
+-- Name: sessions sessions_deletion_pending_lock; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER sessions_deletion_pending_lock BEFORE INSERT OR UPDATE OF user_uuid ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_credentials();
 
 
 --
@@ -3580,6 +3725,13 @@ CREATE TRIGGER trg_users_bump_version BEFORE UPDATE ON public.users FOR EACH ROW
 --
 
 CREATE TRIGGER trg_users_set_updated_at BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+
+--
+-- Name: users users_deletion_pending_lock; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER users_deletion_pending_lock BEFORE UPDATE OF active, account_lifecycle_state ON public.users FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_deletion();
 
 
 --
@@ -4185,54 +4337,3 @@ ALTER TABLE public.team_agent_enrollments ENABLE ROW LEVEL SECURITY;
 --
 -- PostgreSQL database dump complete
 --
-
--- A legacy reactivation request or a stale writer cannot clear deletion
--- intent or enable access while an operator is handling the request.
-CREATE FUNCTION public.guard_pending_account_deletion() RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-  IF OLD.account_lifecycle_state = 'deletion_pending'
-      AND (NEW.active OR NEW.account_lifecycle_state <> OLD.account_lifecycle_state) THEN
-    RAISE EXCEPTION 'account deletion is pending'
-      USING ERRCODE = '23514', CONSTRAINT = 'users_deletion_pending_lock';
-  END IF;
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER users_deletion_pending_lock
-  BEFORE UPDATE OF active, account_lifecycle_state ON public.users
-  FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_deletion();
-
--- Serialize late login/bridge issuance against the account lock taken at
--- deletion acceptance so an in-flight request cannot recreate access.
-CREATE FUNCTION public.guard_pending_account_credentials() RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  lifecycle_state text;
-BEGIN
-  IF TG_TABLE_NAME = 'bridge_credentials' THEN
-    IF NEW.status <> 'active' THEN
-      RETURN NEW;
-    END IF;
-  END IF;
-
-  SELECT u.account_lifecycle_state INTO lifecycle_state
-  FROM public.users u WHERE u.uuid = NEW.user_uuid FOR KEY SHARE;
-  IF lifecycle_state = 'deletion_pending' THEN
-    RAISE EXCEPTION 'account deletion is pending'
-      USING ERRCODE = '23514', CONSTRAINT = 'users_deletion_pending_lock';
-  END IF;
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER sessions_deletion_pending_lock
-  BEFORE INSERT OR UPDATE OF user_uuid ON public.sessions
-  FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_credentials();
-
-CREATE TRIGGER bridge_credentials_deletion_pending_lock
-  BEFORE INSERT OR UPDATE OF user_uuid, status, token_hash ON public.bridge_credentials
-  FOR EACH ROW EXECUTE FUNCTION public.guard_pending_account_credentials();

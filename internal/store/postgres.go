@@ -183,7 +183,7 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 
 	if normalizedEmail != "" {
 		const emailExistsQuery = "SELECT EXISTS(SELECT 1 FROM users WHERE lower(email) = $1)"
-		emailExists, err := s.userExists(ctx, emailExistsQuery, normalizedEmail)
+		emailExists, err := userExists(ctx, executor, emailExistsQuery, normalizedEmail)
 		if err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 	}
 
 	const nameExistsQuery = "SELECT EXISTS(SELECT 1 FROM users WHERE lower(username) = lower($1))"
-	nameExists, err := s.userExists(ctx, nameExistsQuery, normalizedName)
+	nameExists, err := userExists(ctx, executor, nameExistsQuery, normalizedName)
 	if err != nil {
 		return err
 	}
@@ -325,8 +325,12 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 }
 
 func (s *postgresStore) userExists(ctx context.Context, query string, arg any) (bool, error) {
+	return userExists(ctx, s.db, query, arg)
+}
+
+func userExists(ctx context.Context, executor userInsertExecutor, query string, arg any) (bool, error) {
 	var exists bool
-	err := s.db.QueryRowContext(ctx, query, arg).Scan(&exists)
+	err := executor.QueryRowContext(ctx, query, arg).Scan(&exists)
 	if err != nil {
 		if isDatabaseEmptyError(err) {
 			return false, nil
@@ -391,7 +395,10 @@ func (s *postgresStore) GetUserByID(ctx context.Context, id string) (*User, erro
 
 	query := s.selectUserQuery(caps, "WHERE uuid = $1")
 
-	row := s.db.QueryRowContext(ctx, query, id)
+	if s.appleTx(ctx) != nil {
+		query += " FOR UPDATE"
+	}
+	row := s.projection(ctx).QueryRowContext(ctx, query, id)
 	return scanUser(row)
 }
 
@@ -645,16 +652,19 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 
 	query := builder.String()
 
-	queryRow := s.db.QueryRowContext
+	queryRow := s.projection(ctx).QueryRowContext
 	var tx *sql.Tx
 	if groupsArg >= 0 {
 		// Grant mutations lock this same row. Read their latest state while
 		// holding the lock so a stale user update cannot undo a grant change.
-		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if err != nil {
-			return err
+		tx = s.appleTx(ctx)
+		if tx == nil {
+			tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
 		}
-		defer tx.Rollback()
 		var currentGroups []byte
 		err = tx.QueryRowContext(ctx, "SELECT groups FROM users WHERE uuid = $1 FOR UPDATE", user.ID).Scan(&currentGroups)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -691,7 +701,7 @@ func (s *postgresStore) UpdateUser(ctx context.Context, user *User) error {
 		return err
 	}
 
-	if tx != nil {
+	if tx != nil && s.appleTx(ctx) == nil {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -1291,7 +1301,7 @@ RETURNING uuid, created_at, updated_at, cancelled_at`
 		cancelled sql.NullTime
 	)
 
-	err = s.db.QueryRowContext(
+	err = s.projection(ctx).QueryRowContext(
 		ctx,
 		query,
 		normalizedUserID,
@@ -1419,7 +1429,7 @@ func (s *postgresStore) ListSubscriptionsByUser(ctx context.Context, userID stri
 	const query = `SELECT uuid, user_uuid, provider, payment_method, kind, plan_id, external_id, status, payment_qr, meta, created_at, updated_at, cancelled_at
 FROM subscriptions WHERE user_uuid = $1 ORDER BY created_at DESC`
 
-	rows, err := s.db.QueryContext(ctx, query, normalizedUserID)
+	rows, err := s.projection(ctx).QueryContext(ctx, query, normalizedUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -1756,7 +1766,7 @@ func (s *postgresStore) capabilities(ctx context.Context) (schemaCapabilities, e
       AND column_name = 'archived_at'
   ) AS has_archived_at, to_regclass('public.subscription_records') IS NOT NULL AS has_subscription_records`
 
-	row := s.db.QueryRowContext(ctx, query)
+	row := s.projection(ctx).QueryRowContext(ctx, query)
 	var caps schemaCapabilities
 	if err := row.Scan(
 		&caps.hasMFATOTPSecret,
@@ -1901,6 +1911,10 @@ func decodeStringSlice(raw []byte) []string {
 	return normalizeStringSlice(values)
 }
 func (s *postgresStore) CreateIdentity(ctx context.Context, identity *Identity) error {
+	return createIdentity(ctx, s.db, identity)
+}
+
+func createIdentity(ctx context.Context, executor userInsertExecutor, identity *Identity) error {
 	if identity == nil {
 		return errors.New("identity is required")
 	}
@@ -1926,7 +1940,7 @@ RETURNING uuid, created_at, updated_at`
 		updatedAt time.Time
 	)
 
-	err := s.db.QueryRowContext(ctx, query, normalizedUserID, provider, externalID).Scan(&idValue, &createdAt, &updatedAt)
+	err := executor.QueryRowContext(ctx, query, normalizedUserID, provider, externalID).Scan(&idValue, &createdAt, &updatedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -2329,7 +2343,10 @@ func (s *postgresStore) DeleteSession(ctx context.Context, token string) error {
 }
 
 func (s *postgresStore) CreateOAuthExchangeCode(ctx context.Context, code, sessionToken string, sessionExpiresAt, expiresAt time.Time) error {
-	const query = `INSERT INTO oauth_exchange_codes (code, session_token, session_expires_at, expires_at)
+	const query = `WITH expired AS (
+  DELETE FROM oauth_exchange_codes WHERE expires_at <= now() AND code LIKE 'oauth:%' AND code <> $1
+)
+INSERT INTO oauth_exchange_codes (code, session_token, session_expires_at, expires_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (code) DO UPDATE SET
   session_token = EXCLUDED.session_token,

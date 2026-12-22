@@ -124,8 +124,6 @@ func TestSellablePlansArePublishable(t *testing.T) {
 		"PLUS",
 		"PLUS-MONTHLY-2026",
 		"PRO-MONTHLY-V2",
-		"PRO-YEARLY-V2",
-		"CUSTOM-NODE-MONTHLY-2026",
 		"CUSTOM-AI-CONSULT-2026",
 	}
 
@@ -161,12 +159,10 @@ func TestV3CommercialCatalogMatchesApprovedOffers(t *testing.T) {
 		amount, quota int64
 		unit          string
 	}{
-		"PLUS":                     {2000, 20 * 1024 * 1024 * 1024, "month"},
-		"PLUS-MONTHLY-2026":        {3000, 30 * 1024 * 1024 * 1024, "month"},
-		"PRO-MONTHLY-V2":           {5000, 50 * 1024 * 1024 * 1024, "month"},
-		"PRO-YEARLY-V2":            {50000, 50 * 1024 * 1024 * 1024, "year"},
-		"CUSTOM-NODE-MONTHLY-2026": {8000, 0, "month"},
-		"CUSTOM-AI-CONSULT-2026":   {10000, 0, "once"},
+		"PLUS":                   {2000, 30 * 1024 * 1024 * 1024, "month"},
+		"PLUS-MONTHLY-2026":      {3900, 60 * 1024 * 1024 * 1024, "month"},
+		"PRO-MONTHLY-V2":         {5900, 60 * 1024 * 1024 * 1024, "month"},
+		"CUSTOM-AI-CONSULT-2026": {10000, 0, "once"},
 	} {
 		plan := plans[planID]
 		if !plan.Active || plan.PriceAmount != want.amount || plan.PriceCurrency != "CNY" || plan.PriceUnit != want.unit || plan.IncludedQuotaBytes != want.quota {
@@ -220,9 +216,8 @@ func TestWhitelistGroupReplacesPublicFreeTier(t *testing.T) {
 func TestQuotaCatalogDefinesThreeCommercialAndWhitelistFamilies(t *testing.T) {
 	const (
 		fiveGiB   = int64(5 * 1024 * 1024 * 1024)
-		twentyGiB = int64(20 * 1024 * 1024 * 1024)
 		thirtyGiB = int64(30 * 1024 * 1024 * 1024)
-		fiftyGiB  = int64(50 * 1024 * 1024 * 1024)
+		sixtyGiB  = int64(60 * 1024 * 1024 * 1024)
 	)
 	plans := make(map[string]manifestPlan)
 	for _, plan := range loadManifest(t) {
@@ -233,25 +228,21 @@ func TestQuotaCatalogDefinesThreeCommercialAndWhitelistFamilies(t *testing.T) {
 	if whitelist.IncludedQuotaBytes != fiveGiB || whitelist.HighSpeedQuotaBytes != 0 || whitelist.PackageName != "whitelist" {
 		t.Fatalf("WHITELIST-FREE must expose 5GiB VPS / 0 high-speed: %+v", whitelist)
 	}
-	plus20 := plans["PLUS"]
-	if plus20.IncludedQuotaBytes != twentyGiB || plus20.HighSpeedQuotaBytes != 0 || plus20.PackageName != "plus" || plus20.PriceAmount != 2000 {
-		t.Fatalf("PLUS must expose 20GiB VPS / 0 high-speed at 2000 minor CNY: %+v", plus20)
+	plus30 := plans["PLUS"]
+	if plus30.IncludedQuotaBytes != thirtyGiB || plus30.HighSpeedQuotaBytes != 0 || plus30.PackageName != "plus" || plus30.PriceAmount != 2000 {
+		t.Fatalf("PLUS must expose 30GiB VPS / 0 high-speed at 2000 minor CNY: %+v", plus30)
 	}
-	plus30 := plans["PLUS-MONTHLY-2026"]
-	if plus30.IncludedQuotaBytes != thirtyGiB || plus30.HighSpeedQuotaBytes != 0 || plus30.PackageName != "plus" || plus30.PriceAmount != 3000 {
-		t.Fatalf("PLUS-MONTHLY-2026 must expose 30GiB VPS / 0 high-speed at 3000 minor CNY: %+v", plus30)
+	plus60 := plans["PLUS-MONTHLY-2026"]
+	if plus60.IncludedQuotaBytes != sixtyGiB || plus60.HighSpeedQuotaBytes != 0 || plus60.PackageName != "plus" || plus60.PriceAmount != 3900 {
+		t.Fatalf("PLUS-MONTHLY-2026 must expose 60GiB VPS / 0 high-speed at 3900 minor CNY: %+v", plus60)
 	}
 	proMonthly := plans["PRO-MONTHLY-V2"]
-	if proMonthly.IncludedQuotaBytes != fiftyGiB || proMonthly.HighSpeedQuotaBytes != thirtyGiB || proMonthly.PackageName != "pro" || proMonthly.PriceAmount != 5000 {
-		t.Fatalf("PRO-MONTHLY-V2 must expose 50GiB VPS and 30GiB high-speed at 5000 minor CNY: %+v", proMonthly)
+	if proMonthly.IncludedQuotaBytes != sixtyGiB || proMonthly.HighSpeedQuotaBytes != thirtyGiB || proMonthly.PackageName != "pro" || proMonthly.PriceAmount != 5900 {
+		t.Fatalf("PRO-MONTHLY-V2 must expose 60GiB VPS and 30GiB high-speed at 5900 minor CNY: %+v", proMonthly)
 	}
-	proYearly := plans["PRO-YEARLY-V2"]
-	if proYearly.IncludedQuotaBytes != fiftyGiB || proYearly.HighSpeedQuotaBytes != thirtyGiB || proYearly.PackageName != "pro" || proYearly.PriceAmount != 50000 {
-		t.Fatalf("PRO-YEARLY-V2 must expose 50GiB VPS and 30GiB high-speed per month at 50000 minor CNY/year: %+v", proYearly)
-	}
-	customNode := plans["CUSTOM-NODE-MONTHLY-2026"]
-	if customNode.PackageName != "custom" || customNode.PriceAmount != 8000 {
-		t.Fatalf("CUSTOM-NODE-MONTHLY-2026 must be 80 CNY/month in custom package: %+v", customNode)
+	customConsult := plans["CUSTOM-AI-CONSULT-2026"]
+	if customConsult.PackageName != "custom" || customConsult.PriceAmount != 10000 {
+		t.Fatalf("CUSTOM-AI-CONSULT-2026 must be 100 CNY/once in custom package: %+v", customConsult)
 	}
 }
 

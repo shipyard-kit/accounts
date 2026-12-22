@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp"
@@ -102,51 +103,53 @@ type session struct {
 }
 
 type handler struct {
-	store                     store.Store
-	mu                        sync.RWMutex
-	sessionTTL                time.Duration
-	mfaChallenges             map[string]mfaChallenge
-	mfaMu                     sync.RWMutex
-	mfaChallengeTTL           time.Duration
-	totpIssuer                string
-	emailSender               EmailSender
-	emailSenderConfigured     bool
-	emailWorkerContext        context.Context
-	emailVerificationEnabled  bool
-	registrationMode          string
-	verificationTTL           time.Duration
-	verifications             map[string]emailVerification
-	verificationMu            sync.RWMutex
-	registrationVerifications map[string]registrationVerification
-	registrationMu            sync.RWMutex
-	resetTTL                  time.Duration
-	reactivationCodes         map[string]accountReactivationCode
-	reactivationCodeMu        sync.RWMutex
-	oauthExchangeTTL          time.Duration
-	metricsProvider           service.UserMetricsProvider
-	agentStatusReader         agentStatusReader
-	tokenService              *auth.TokenService
-	oauthProviders            map[string]auth.OAuthProvider
-	oauthFrontendURL          string
-	publicURL                 string
-	xworkmateVaultService     xworkmateVaultService
-	xrayConfigRenderer        func(*store.User) (string, string, []string, error)
-	agentRegistry                    agentRegistry
-	agentManagedConfigPath           string
-	overlayService                   *overlay.Service
-	disableLegacyOverlayRoutes       bool
-	disableLegacyAgentServerRoutes   bool
+	store                             store.Store
+	mu                                sync.RWMutex
+	sessionTTL                        time.Duration
+	mfaChallenges                     map[string]mfaChallenge
+	mfaMu                             sync.RWMutex
+	mfaChallengeTTL                   time.Duration
+	totpIssuer                        string
+	emailSender                       EmailSender
+	emailSenderConfigured             bool
+	emailWorkerContext                context.Context
+	emailVerificationEnabled          bool
+	registrationMode                  string
+	verificationTTL                   time.Duration
+	verifications                     map[string]emailVerification
+	verificationMu                    sync.RWMutex
+	registrationVerifications         map[string]registrationVerification
+	registrationMu                    sync.RWMutex
+	resetTTL                          time.Duration
+	reactivationCodes                 map[string]accountReactivationCode
+	reactivationCodeMu                sync.RWMutex
+	oauthExchangeTTL                  time.Duration
+	metricsProvider                   service.UserMetricsProvider
+	agentStatusReader                 agentStatusReader
+	tokenService                      *auth.TokenService
+	oauthProviders                    map[string]auth.OAuthProvider
+	appleNativeVerifier               *oidc.IDTokenVerifier
+	googleNativeVerifier              *oidc.IDTokenVerifier
+	oauthFrontendURL                  string
+	publicURL                         string
+	xworkmateVaultService             xworkmateVaultService
+	xrayConfigRenderer                func(*store.User) (string, string, []string, error)
+	agentRegistry                     agentRegistry
+	agentManagedConfigPath            string
+	overlayService                    *overlay.Service
+	disableLegacyOverlayRoutes        bool
+	disableLegacyAgentServerRoutes    bool
 	disableLegacyMarketingEmailRoutes bool
-	agentUsersCacheTTL               time.Duration
-	agentUsersCacheMu                sync.Mutex
-	agentUsersCache                  map[string]cachedAgentUsersEntry
-	db                               *gorm.DB
-	dbHealth                  func(context.Context) error
-	stripe                    *stripeClient
-	stripeDefaultProfile      string
-	stripeProfiles            map[string]*stripeClient
-	bridgeCredentials         map[string]memoryBridgeCredential
-	taskSessions              tasksession.Store
+	agentUsersCacheTTL                time.Duration
+	agentUsersCacheMu                 sync.Mutex
+	agentUsersCache                   map[string]cachedAgentUsersEntry
+	db                                *gorm.DB
+	dbHealth                          func(context.Context) error
+	stripe                            *stripeClient
+	stripeDefaultProfile              string
+	stripeProfiles                    map[string]*stripeClient
+	bridgeCredentials                 map[string]memoryBridgeCredential
+	taskSessions                      tasksession.Store
 
 	// Enumeration resistance for login and registration. Both flows tell an
 	// anonymous caller whether an email is already registered
@@ -331,6 +334,22 @@ func WithOAuthProviders(providers map[string]auth.OAuthProvider) Option {
 	}
 }
 
+// WithAppleNativeVerifier configures the OIDC ID token verifier for native
+// Sign in with Apple authentication (audience = iOS bundle ID).
+func WithAppleNativeVerifier(verifier *oidc.IDTokenVerifier) Option {
+	return func(h *handler) {
+		h.appleNativeVerifier = verifier
+	}
+}
+
+// WithGoogleNativeVerifier configures the OIDC ID token verifier for native
+// Sign in with Google authentication (e.g. Android Credential Manager).
+func WithGoogleNativeVerifier(verifier *oidc.IDTokenVerifier) Option {
+	return func(h *handler) {
+		h.googleNativeVerifier = verifier
+	}
+}
+
 // WithServerPublicURL configures the public URL of the account service.
 func WithServerPublicURL(url string) Option {
 	return func(h *handler) {
@@ -487,6 +506,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	for _, opt := range opts {
 		opt(h)
 	}
+	h.initAppleOAuthFromEnv()
 
 	if h.tokenService != nil && h.store != nil {
 		h.tokenService.SetStore(h.store)
@@ -573,7 +593,11 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 
 	// OAuth2 routes
 	authGroup.GET("/oauth/login/:provider", h.oauthLogin)
+	authGroup.GET("/oauth/mobile/:provider", h.mobileOAuthLogin)
 	authGroup.GET("/oauth/callback/:provider", h.oauthCallback)
+	authGroup.POST("/oauth/callback/:provider", h.oauthCallback)
+	authGroup.POST("/oauth/apple/native", h.appleNativeLogin)
+	authGroup.POST("/oauth/google/native", h.googleNativeLogin)
 
 	// Token refresh endpoint - generates new access token using refresh token
 	authGroup.POST("/token/refresh", h.refreshToken)
@@ -620,6 +644,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.GET("/admin/users/:userId/network-access", h.adminGetNetworkMembership)
 	authProtected.PUT("/admin/users/:userId/network-access", h.adminPutNetworkMembership)
 	authProtected.GET("/session", h.session)
+	authProtected.GET("/oauth/identities", h.listOAuthIdentities)
 	authProtected.DELETE("/session", h.deleteSession)
 	authProtected.GET("/xworkmate/profile", h.getXWorkmateProfile)
 	authProtected.GET("/xworkmate/profile/sync", h.getXWorkmateProfileSync)
@@ -651,6 +676,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/subscriptions", h.upsertSubscription)
 	authProtected.POST("/subscriptions/cancel", h.cancelSubscription)
 	authProtected.POST("/subscriptions/resume", h.resumeSubscription)
+	authProtected.POST("/subscriptions/refresh", h.refreshSubscriptionState)
 	authProtected.POST("/subscriptions/refund", h.refundSubscription)
 	authProtected.GET("/subscriptions/refund", h.subscriptionRefundStatus)
 	authProtected.POST("/stripe/checkout", h.stripeCheckout)
@@ -673,8 +699,6 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/admin/referrals/settlements/:settlementId/reject", h.adminRejectReferralSettlement)
 	authProtected.POST("/admin/referrals/rewards/:rewardId/reverse", h.adminReverseReferralReward)
 
-	authProtected.POST("/config/sync", h.syncConfig)
-
 	authProtected.GET("/admin/settings", h.getAdminSettings)
 	authProtected.POST("/admin/settings", h.updateAdminSettings)
 	if !h.disableLegacyMarketingEmailRoutes {
@@ -690,6 +714,9 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		authProtected.POST("/admin/email-dispatch", h.dispatchEmails)
 		authProtected.GET("/admin/email-onboarding", h.getEmailOnboarding)
 		authProtected.PUT("/admin/email-onboarding/:stepId", h.putEmailOnboarding)
+		authProtected.POST("/admin/email-onboarding/:stepId/test-send", h.testSendEmailOnboarding)
+		authProtected.POST("/admin/email-onboarding-batch/preview", h.previewEmailOnboardingBatch)
+		authProtected.POST("/admin/email-onboarding-batch/send", h.sendEmailOnboardingBatch)
 		authProtected.GET("/admin/email-suppressions", h.manageEmailSuppressions)
 		authProtected.PUT("/admin/email-suppressions", h.manageEmailSuppressions)
 		authProtected.GET("/admin/email-management", emailPreferencePrivacy, h.getEmailManagement)
@@ -744,6 +771,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.POST("/admin/users/:userId/reactivate", h.activateUser)
 	authProtected.POST("/admin/users/:userId/deactivate", h.deactivateUser)
 	authProtected.DELETE("/admin/users/:userId", h.deleteUser)
+	authProtected.POST("/admin/users/:userId/rotate-review-password", h.rotateReviewPassword)
 	authProtected.POST("/admin/users/:userId/renew-uuid", h.renewProxyUUID)
 	authProtected.POST("/admin/tenants/bootstrap", h.bootstrapTenant)
 	authProtected.GET("/admin/blacklist", h.listBlacklist)
@@ -872,7 +900,10 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		agentServerGroup.POST("/status", h.reportAgentStatus)
 	}
 
+	r.POST("/api/billing/apple/notifications", h.appleNotification)
 	accountGroup := r.Group("/api/account")
+	accountGroup.GET("/apple/catalog", h.appleCatalog)
+	accountGroup.POST("/apple/sync", h.appleSync)
 	accountGroup.GET("/usage/summary", h.accountUsageSummary)
 	accountGroup.GET("/usage/buckets", h.accountUsageBuckets)
 	accountGroup.GET("/billing/summary", h.accountBillingSummary)
@@ -1061,26 +1092,9 @@ func (h *handler) register(c *gin.Context) {
 		}
 	}
 
-	referralCode := strings.ToUpper(strings.TrimSpace(req.ReferralCode))
-	if referralCode != "" {
-		if !validReferralCodeFormat(referralCode) {
-			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
-			return
-		}
-		if _, err := h.store.GetReferralCode(c.Request.Context(), referralCode); err != nil {
-			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
-			return
-		}
-		campaign, campaignErr := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
-		if campaignErr != nil {
-			h.respondReferralCampaignUnavailable(c, campaignErr)
-			return
-		}
-		if campaign == nil || !campaign.Active(time.Now().UTC()) {
-			// Old share links can outlive the campaign. Keep ordinary signup
-			// available while ignoring attribution outside the reward window.
-			referralCode = ""
-		}
+	referralCode, ok := h.registrationReferral(c, req.ReferralCode)
+	if !ok {
+		return
 	}
 
 	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -1683,7 +1697,11 @@ func (h *handler) login(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "authentication_failed", "failed to authenticate user")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -1956,7 +1974,11 @@ func (h *handler) refreshToken(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -1968,17 +1990,39 @@ func (h *handler) refreshToken(c *gin.Context) {
 }
 
 type tokenExchangeRequest struct {
-	ExchangeCode string `json:"exchange_code"`
+	ExchangeCode    string `json:"exchange_code"`
+	Action          string `json:"action"`
+	EnrollmentToken string `json:"enrollment_token"`
+	Code            string `json:"code"`
 }
 
 func (h *handler) exchangeToken(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req tokenExchangeRequest
+	limitReferralRequestBody(c, 4096)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
 		return
 	}
 
-	sessionToken, _, ok, err := h.consumeOAuthExchangeCode(c.Request.Context(), req.ExchangeCode)
+	if req.Action != "" {
+		h.oauthEnrollmentAction(c, req)
+		return
+	}
+	if handoff, ok := strings.CutPrefix(req.ExchangeCode, "bind_"); ok {
+		h.exchangeOAuthEnrollment(c, handoff)
+		return
+	}
+	key, browserHash, valid := parseOAuthBrowserCode(c, req.ExchangeCode)
+	if !valid {
+		respondError(c, http.StatusUnauthorized, "invalid_exchange_code", "invalid or expired exchange code")
+		return
+	}
+
+	if browserHash != "" {
+		key = oauthRecordKey("session", key+browserHash)
+	}
+	sessionToken, _, ok, err := h.consumeOAuthExchangeCode(c.Request.Context(), key)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "exchange_code_lookup_failed", "failed to load exchange code")
 		return
@@ -1999,11 +2043,15 @@ func (h *handler) exchangeToken(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "session_user_lookup_failed", "failed to load session user")
 		return
 	}
-	if !user.Active {
+	if !user.Active || user.ArchivedAt != nil {
 		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2064,7 +2112,11 @@ func (h *handler) session(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load session user"})
 		return
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return
 	}
 
@@ -2137,7 +2189,7 @@ func (h *handler) requireAuthenticatedUser(c *gin.Context) (*store.User, bool) {
 		respondError(c, http.StatusInternalServerError, "session_user_lookup_failed", "failed to load session user")
 		return nil, false
 	}
-	if h.rejectIfBillingSuspended(c, user.ID) {
+	if !store.HasReviewAccess(user) && h.rejectIfBillingSuspended(c, user.ID) {
 		return nil, false
 	}
 
@@ -2301,7 +2353,7 @@ func (h *handler) removeSession(token string) {
 	h.store.DeleteSession(context.Background(), token)
 }
 
-func (h *handler) issueOAuthExchangeCode(ctx context.Context, sessionToken string, sessionExpiresAt time.Time) (string, time.Time, error) {
+func (h *handler) issueOAuthExchangeCode(ctx context.Context, sessionToken string, sessionExpiresAt time.Time, browserHash string) (string, time.Time, error) {
 	code, err := h.newRandomToken()
 	if err != nil {
 		return "", time.Time{}, err
@@ -2315,7 +2367,11 @@ func (h *handler) issueOAuthExchangeCode(ctx context.Context, sessionToken strin
 		expiresAt = sessionExpiresAt
 	}
 
-	if err := h.store.CreateOAuthExchangeCode(ctx, code, sessionToken, sessionExpiresAt, expiresAt); err != nil {
+	key := code
+	if browserHash != "" {
+		key = oauthRecordKey("session", key+browserHash)
+	}
+	if err := h.store.CreateOAuthExchangeCode(ctx, key, sessionToken, sessionExpiresAt, expiresAt); err != nil {
 		return "", time.Time{}, err
 	}
 	return code, expiresAt, nil
@@ -2600,9 +2656,6 @@ func (h *handler) issueRegistrationVerification(ctx context.Context, locale mail
 		h.registrationVerifications[normalized] = verification
 	}
 	h.registrationMu.Unlock()
-
-	// [DEBUG] Log the verification code to stdout so we can see it in logs
-	slog.Info("issued registration verification code", "email", normalized, "code", verification.code)
 
 	trimmedEmail := strings.TrimSpace(email)
 	if trimmedEmail == "" {
@@ -3245,6 +3298,14 @@ func (h *handler) upsertSubscription(c *gin.Context) {
 	}
 
 	provider := strings.TrimSpace(req.Provider)
+	if strings.EqualFold(provider, "stripe") || strings.HasPrefix(externalID, "sub_") {
+		respondError(c, 403, "stripe_managed", "use Stripe checkout")
+		return
+	}
+	if strings.EqualFold(provider, "apple") || strings.HasPrefix(externalID, "apple:") {
+		respondError(c, 403, "apple_managed", "use Apple transaction sync")
+		return
+	}
 	if provider == "" {
 		provider = "paypal"
 	}
@@ -3279,6 +3340,7 @@ func (h *handler) upsertSubscription(c *gin.Context) {
 		return
 	}
 
+	h.invalidateAgentUsersCache()
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
 }
 
@@ -3324,6 +3386,10 @@ func (h *handler) cancelSubscription(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "subscription_not_found", "subscription not found")
 		return
 	}
+	if sub.Provider == "apple" {
+		respondError(c, 403, "apple_managed", "manage this subscription through Apple")
+		return
+	}
 	now := time.Now().UTC()
 	if strings.EqualFold(strings.TrimSpace(sub.Provider), "stripe") && strings.EqualFold(strings.TrimSpace(sub.Kind), "subscription") {
 		stripeClient, _ := h.stripeClientForSubscriptionContext(c.Request.Context(), sub)
@@ -3348,6 +3414,7 @@ func (h *handler) cancelSubscription(c *gin.Context) {
 		}
 	}
 
+	h.invalidateAgentUsersCache()
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
 }
 
@@ -3420,6 +3487,7 @@ func (h *handler) resumeSubscription(c *gin.Context) {
 		return
 	}
 
+	h.invalidateAgentUsersCache()
 	c.JSON(http.StatusOK, gin.H{"subscription": sanitizeSubscription(sub)})
 }
 
@@ -3603,165 +3671,30 @@ func (h *handler) disableMFA(c *gin.Context) {
 	})
 }
 
-func (h *handler) oauthLogin(c *gin.Context) {
-	providerName := c.Param("provider")
-	provider, ok := h.oauthProviders[providerName]
-	if !ok {
-		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
-		return
-	}
-
-	state := buildOAuthState(h.resolveFrontendURL(c))
-	// In a real app, we should store state in a secure cookie or session.
-	// For now, we'll just redirect.
-	c.Redirect(http.StatusTemporaryRedirect, provider.AuthCodeURL(state))
-}
-
-func (h *handler) oauthCallback(c *gin.Context) {
-	providerName := c.Param("provider")
-	provider, ok := h.oauthProviders[providerName]
-	if !ok {
-		respondError(c, http.StatusNotFound, "provider_not_found", "oauth provider not found")
-		return
-	}
-
-	code := c.Query("code")
-	if code == "" {
-		respondError(c, http.StatusBadRequest, "code_missing", "oauth code missing")
-		return
-	}
-
-	token, err := provider.Exchange(c.Request.Context(), code)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "oauth_exchange_failed", "failed to exchange oauth code")
-		return
-	}
-
-	profile, err := provider.FetchProfile(c.Request.Context(), token)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "fetch_profile_failed", "failed to fetch user profile")
-		return
-	}
-
-	if profile.Email == "" {
-		respondError(c, http.StatusBadRequest, "email_missing", "email not provided by oauth provider")
-		return
-	}
-
-	if !profile.Verified {
-		respondError(c, http.StatusUnauthorized, "email_not_verified", "oauth email must be verified")
-		return
-	}
-
-	ctx := c.Request.Context()
-
-	// Enforce the email blacklist on OAuth too, matching password register/login;
-	// otherwise a blocked address could bypass the ban via GitHub/Google sign-in.
-	blacklisted, err := h.store.IsBlacklisted(ctx, profile.Email)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "blacklist_check_failed", "failed to verify email status")
-		return
-	}
-	if blacklisted {
-		respondError(c, http.StatusForbidden, "email_blacklisted", "this email address is blocked")
-		return
-	}
-
-	var user *store.User
-	existingUser, err := h.store.GetUserByEmail(ctx, profile.Email)
-	if err != nil && !errors.Is(err, store.ErrUserNotFound) {
-		respondError(c, http.StatusInternalServerError, "store_error", "database error")
-		return
-	}
-
-	// The provider already told us this address is verified — unverified
-	// profiles were rejected above — so we accept that as our verification
-	// rather than mailing a second code to an inbox the provider just proved
-	// the user controls. New OAuth accounts receive the catalog Free plan below;
-	// existing accounts retain their current billing assignment.
-	if errors.Is(err, store.ErrUserNotFound) {
-		user = &store.User{
-			Name:          profile.Name,
-			Email:         profile.Email,
-			EmailVerified: true,
-			Level:         store.LevelUser,
-			Role:          store.RoleUser,
-			Groups:        []string{"User", store.OneTimeTrialQuotaGroup},
-			Active:        true,
+func (h *handler) registrationReferral(c *gin.Context, raw string) (string, bool) {
+	referralCode := strings.ToUpper(strings.TrimSpace(raw))
+	if referralCode != "" {
+		if !validReferralCodeFormat(referralCode) {
+			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
+			return "", false
 		}
-		if err := h.store.CreateUser(ctx, user); err != nil {
-			respondError(c, http.StatusInternalServerError, "user_creation_failed", "failed to create user")
-			return
+		if _, err := h.store.GetReferralCode(c.Request.Context(), referralCode); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
+			return "", false
 		}
-		if err := h.provisionOnboardingEntitlement(ctx, user.ID); err != nil {
-			slog.Error("failed to provision onboarding entitlement for OAuth account", "err", err, "userID", user.ID)
-			respondError(c, http.StatusInternalServerError, "default_entitlement_unavailable", "account was created but its default plan could not be initialized")
-			return
+		campaign, campaignErr := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
+		if campaignErr != nil {
+			h.respondReferralCampaignUnavailable(c, campaignErr)
+			return "", false
 		}
-		if err := h.enrollEmailOnboarding(ctx, user); err != nil {
-			slog.Error("OAuth welcome enrollment deferred to reconciler")
-		}
-	} else {
-		user = existingUser
-		// Users who signed up through OAuth before this policy are still
-		// sitting unverified with no entitlements; the same provider proof
-		// clears them now. Already-verified users are untouched.
-		if !user.EmailVerified {
-			user.EmailVerified = true
-			if err := h.store.UpdateUser(ctx, user); err != nil {
-				respondError(c, http.StatusInternalServerError, "user_update_failed", "failed to verify user")
-				return
-			}
+		if campaign == nil || !campaign.Active(time.Now().UTC()) {
+			// Old share links can outlive the campaign. Keep ordinary signup
+			// available while ignoring attribution outside the reward window.
+			referralCode = ""
 		}
 	}
 
-	// New accounts remain on the catalog FREE plan until they choose Pro or a
-	// custom team arrangement; no trial entitlement is provisioned at signup.
-
-	if !user.Active {
-		respondError(c, http.StatusForbidden, "account_suspended", "account is disabled")
-		return
-	}
-
-	// Always ensure identity record exists (bind OAuth ID to User Email)
-	identity := &store.Identity{
-		UserID:     user.ID,
-		Provider:   providerName,
-		ExternalID: profile.ID,
-	}
-	if err := h.store.CreateIdentity(ctx, identity); err != nil {
-		// Only log error if it's not a "already exists" error
-		if !strings.Contains(err.Error(), "exists") {
-			slog.Warn("failed to create identity record during oauth binding", "err", err, "userID", user.ID)
-		}
-	}
-
-	sessionToken, sessionExpiresAt, err := h.createSession(user.ID)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "session_creation_failed", "failed to create session")
-		return
-	}
-
-	exchangeCode, _, err := h.issueOAuthExchangeCode(c.Request.Context(), sessionToken, sessionExpiresAt)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "exchange_code_creation_failed", "failed to issue exchange code")
-		return
-	}
-
-	frontendURL := h.validateFrontendURL(parseOAuthStateFrontendURL(c.Query("state")))
-	if frontendURL == "" {
-		frontendURL = h.resolveFrontendURL(c)
-	}
-	if frontendURL == "" {
-		frontendURL = h.oauthFrontendURL
-	}
-	if frontendURL == "" {
-		frontendURL = "http://localhost:3000"
-	}
-	targetURL := fmt.Sprintf("%s/login?exchange_code=%s",
-		strings.TrimSuffix(frontendURL, "/"),
-		url.QueryEscape(exchangeCode))
-	c.Redirect(http.StatusTemporaryRedirect, targetURL)
+	return referralCode, true
 }
 
 func (h *handler) listUsers(c *gin.Context) {
@@ -3788,6 +3721,12 @@ func (h *handler) listUsers(c *gin.Context) {
 			recordsByID[record.UserID] = record
 		}
 	}
+	plansByID := map[string]store.BillingPlan{}
+	if plans, err := h.store.ListBillingPlans(c.Request.Context(), true); err == nil {
+		for _, plan := range plans {
+			plansByID[plan.PlanID] = plan
+		}
+	}
 	for _, u := range users {
 		if err := h.archiveInactiveFreeUser(c.Request.Context(), &u); err != nil {
 			respondError(c, http.StatusInternalServerError, "user_archive_failed", "failed to archive inactive user")
@@ -3804,17 +3743,89 @@ func (h *handler) listUsers(c *gin.Context) {
 			return
 		}
 		payload["proxyAccessState"] = "active"
-		if quota != nil && quota.ProxyAccessState == "paused" {
+		if quota != nil && quota.ProxyPaused() {
 			payload["proxyAccessState"] = "paused"
 		}
 		payload["temporaryUnlimited"] = store.HasSubscriptionUnlimitedOverride(&u, time.Now())
-		if record, exists := recordsByID[u.ID]; exists {
+		record, hasRecord := recordsByID[u.ID]
+		if hasRecord {
 			payload["subscriptionRecord"] = record
+		}
+		subActive, subKind := h.resolveUserSubscriptionSummary(c.Request.Context(), &u, &record, hasRecord, plansByID)
+		payload["subscriptionActive"] = subActive
+		if subKind != "" {
+			payload["subscriptionKind"] = subKind
 		}
 		sanitized = append(sanitized, payload)
 	}
 
 	c.JSON(http.StatusOK, sanitized)
+}
+
+func normalizeSubscriptionKind(raw string) string {
+	val := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.Contains(val, "year") || strings.Contains(val, "annual"):
+		return "year"
+	case strings.Contains(val, "month"):
+		return "month"
+	case strings.Contains(val, "payg") || strings.Contains(val, "pay_as_you_go") || strings.Contains(val, "topup") || strings.Contains(val, "top_up"):
+		return "payg"
+	default:
+		return ""
+	}
+}
+
+func inferSubscriptionKind(sub store.Subscription, plansByID map[string]store.BillingPlan) string {
+	for _, key := range []string{"subscriptionType", "billingCycle", "interval"} {
+		if raw, ok := sub.Meta[key].(string); ok {
+			if kind := normalizeSubscriptionKind(raw); kind != "" {
+				return kind
+			}
+		}
+	}
+	if plan, ok := plansByID[sub.PlanID]; ok {
+		if kind := normalizeSubscriptionKind(plan.PriceUnit); kind != "" {
+			return kind
+		}
+	}
+	if kind := normalizeSubscriptionKind(sub.PlanID); kind != "" {
+		return kind
+	}
+	return normalizeSubscriptionKind(sub.Kind)
+}
+
+// resolveUserSubscriptionSummary mirrors metricsAdapter.FetchSubscriptionStates
+// so /api/auth/admin/users matches /api/auth/admin/users/metrics overview counts.
+func (h *handler) resolveUserSubscriptionSummary(
+	ctx context.Context,
+	user *store.User,
+	record *store.SubscriptionRecord,
+	hasRecord bool,
+	plansByID map[string]store.BillingPlan,
+) (bool, string) {
+	if user == nil {
+		return false, ""
+	}
+	if subs, err := h.store.ListSubscriptionsByUser(ctx, user.ID); err == nil {
+		for _, sub := range subs {
+			if strings.EqualFold(strings.TrimSpace(sub.Status), "active") {
+				return true, inferSubscriptionKind(sub, plansByID)
+			}
+		}
+	}
+	if !hasRecord || record == nil {
+		return false, ""
+	}
+	status := strings.ToLower(strings.TrimSpace(record.PaymentStatus))
+	paid := status == "paid" || status == "已付费" || status == "已支付"
+	now := time.Now().UTC()
+	starts := record.ValidFrom == nil || !now.Before(*record.ValidFrom)
+	ends := record.ValidUntil == nil || now.Before(record.ValidUntil.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1))
+	if paid && starts && ends && store.MonthlyQuotaGroup(user) == store.MonthlyPlusQuotaLimitGroup {
+		return true, normalizeSubscriptionKind(record.SubscriptionType)
+	}
+	return false, ""
 }
 
 func (h *handler) updateUserRole(c *gin.Context) {
@@ -3887,6 +3898,7 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 
 	var req struct {
 		Groups []string `json:"groups"`
+		Reason *string  `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
@@ -3907,10 +3919,6 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 		return
 	}
 
-	if !store.IsRootRole(actor.Role) && !sameNetworkTeamRoles(user.Groups, req.Groups) {
-		respondError(c, 403, "root_required", "only root can change team administrator groups")
-		return
-	}
 	hasWhitelistBefore := store.IsWhitelistFreeMember(user)
 	hasTrialBefore := store.IsOneTimeTrialMember(user)
 	currentPlanGroup := store.MonthlyQuotaGroup(user)
@@ -3941,6 +3949,11 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "plan_group_requires_plan_id", "managed quota groups must be changed through plan-group operations")
 		return
 	}
+	reason, ok := operationReason(c, req.Reason)
+	if !ok {
+		return
+	}
+	previousGroups := user.Groups
 	sourcePlan := store.SubscriptionSourcePlan(user.Groups)
 	user.Groups = store.WithSubscriptionSourcePlan(store.PreserveRegistrationGroups(user.Groups, normalizeGroups(req.Groups)), sourcePlan)
 	if currentPlanGroup != "" {
@@ -3952,7 +3965,16 @@ func (h *handler) updateUserGroups(c *gin.Context) {
 	if hasTrialBefore {
 		user.Groups = normalizeGroups(append(user.Groups, store.OneTimeTrialQuotaGroup))
 	}
-	if err := h.store.UpdateUser(c.Request.Context(), user); err != nil {
+	audit := &store.AuditLog{Action: "admin.user.groups.update", ActorUUID: actor.ID, Details: auditDetails(user.ID, reason, nil, nil)}
+	if err := h.store.UpdateUserGroupsWithAudit(c.Request.Context(), user, previousGroups, audit); err != nil {
+		if errors.Is(err, store.ErrUserGroupsChanged) {
+			respondError(c, http.StatusConflict, "groups_changed", "account groups changed; refresh and review again")
+			return
+		}
+		if errors.Is(err, store.ErrUserProtected) {
+			respondError(c, http.StatusForbidden, "root_protected", "root account groups cannot be modified")
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "update_failed", "failed to update user")
 		return
 	}
@@ -3992,12 +4014,6 @@ func (h *handler) resetUserRole(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "role reset", "user": sanitizeUser(user, nil)})
-}
-
-func (h *handler) generateState() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return hex.EncodeToString(b)
 }
 
 func (h *handler) isReadOnlyAccount(user *store.User) bool {

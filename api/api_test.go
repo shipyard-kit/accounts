@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -580,6 +581,7 @@ func containsString(values []interface{}, target string) bool {
 
 func TestOAuthCallbackIssuesOneTimeExchangeCode(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "console.svc.plus")
 
 	router := gin.New()
 	profile := &auth.OAuthUserProfile{
@@ -588,16 +590,20 @@ func TestOAuthCallbackIssuesOneTimeExchangeCode(t *testing.T) {
 		Name:     "OAuth User",
 		Verified: true,
 	}
+	st := store.NewMemoryStore()
+	if err := st.CreateUser(context.Background(), &store.User{Name: profile.Name, Email: profile.Email, EmailVerified: true, Active: true}); err != nil {
+		t.Fatal(err)
+	}
 	RegisterRoutes(
 		router,
-		WithStore(store.NewMemoryStore()),
+		WithStore(st),
 		WithOAuthProviders(map[string]auth.OAuthProvider{
 			"github": &stubOAuthProvider{profile: profile},
 		}),
 		WithOAuthFrontendURL("https://console.svc.plus"),
 	)
 
-	callbackReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/github?code=test-oauth-code", nil)
+	callbackReq := startOAuthCallbackRequest(t, router, "github", "test-oauth-code", nil, "")
 	callbackRec := httptest.NewRecorder()
 	router.ServeHTTP(callbackRec, callbackReq)
 
@@ -742,6 +748,7 @@ func TestSuspendedUserLockedFromInHandlerAuthRoutes(t *testing.T) {
 
 func TestOAuthCallbackRejectsBlacklistedEmail(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "console.svc.plus")
 
 	memStore := store.NewMemoryStore()
 	if err := memStore.AddToBlacklist(context.Background(), "blocked@example.com"); err != nil {
@@ -764,7 +771,7 @@ func TestOAuthCallbackRejectsBlacklistedEmail(t *testing.T) {
 		WithOAuthFrontendURL("https://console.svc.plus"),
 	)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/github?code=test-oauth-code", nil)
+	req := startOAuthCallbackRequest(t, router, "github", "test-oauth-code", nil, "")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -1758,6 +1765,16 @@ func TestOverlayConfigAckPersistsReceipt(t *testing.T) {
 }
 
 func TestResendVerificationEndpoint(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}})))
+
 	gin.SetMode(gin.TestMode)
 
 	router := gin.New()
@@ -1805,6 +1822,9 @@ func TestResendVerificationEndpoint(t *testing.T) {
 		t.Fatalf("expected verification email after resend")
 	}
 	resentCode := extractVerificationCodeFromMessage(t, resentMsg)
+	if strings.Contains(logs.String(), initialCode) || strings.Contains(logs.String(), resentCode) {
+		t.Fatal("registration email code leaked to application logs")
+	}
 	if strings.TrimSpace(resentCode) == "" {
 		t.Fatalf("expected verification code in resent email")
 	}

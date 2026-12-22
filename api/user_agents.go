@@ -52,6 +52,8 @@ type VlessNode struct {
 	URISchemeXHTTP          string   `json:"uri_scheme_xhttp,omitempty"`
 	URISchemeTCP            string   `json:"uri_scheme_tcp,omitempty"`
 	HighSpeedQuotaExhausted bool     `json:"highSpeedQuotaExhausted,omitempty"`
+
+	ConnectionProfiles []vlessConnectionProfile `json:"connection_profiles,omitempty"`
 }
 
 type userNodesContext struct {
@@ -98,6 +100,11 @@ func (h *handler) resolveUserNodes(c *gin.Context) (*userNodesContext, bool) {
 		return nil, false
 	}
 
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return nil, false
+	}
+
 	proxyUUID := strings.TrimSpace(user.ProxyUUID)
 	if proxyUUID == "" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
@@ -107,7 +114,7 @@ func (h *handler) resolveUserNodes(c *gin.Context) (*userNodesContext, bool) {
 		return nil, false
 	}
 
-	if user.ProxyUUIDExpiresAt != nil && time.Now().UTC().After(*user.ProxyUUIDExpiresAt) {
+	if !store.HasReviewAccess(user) && user.ProxyUUIDExpiresAt != nil && time.Now().UTC().After(*user.ProxyUUIDExpiresAt) {
 		c.JSON(http.StatusForbidden, gin.H{
 			"error":   "proxy_uuid_expired",
 			"message": "proxy access has expired, please renew",
@@ -233,11 +240,6 @@ func (h *handler) resolveUserNodes(c *gin.Context) (*userNodesContext, bool) {
 		})
 	}
 
-	if access.Mode == "dedicated" && len(nodes) == 0 {
-		respondError(c, 503, "team_nodes_unavailable", "dedicated team nodes are unavailable")
-		return nil, false
-	}
-
 	return &userNodesContext{
 		user:                    user,
 		access:                  access,
@@ -262,6 +264,10 @@ func (h *handler) listAgentNodes(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Query("connection_profiles") == "1" {
+		attachVlessConnectionProfiles(resolved.nodes, strings.TrimSpace(resolved.user.ProxyUUID),
+			strings.TrimSpace(os.Getenv("XRAY_CONNECTION_PROFILES_FILE")))
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, resolved.nodes)
 }
@@ -284,8 +290,7 @@ func (h *handler) getSubscription(c *gin.Context) {
 
 	isTrial := store.IsOneTimeTrialMember(resolved.user) || strings.EqualFold(strings.TrimSpace(resolved.packageName), "trial")
 	allowCustom := !isTrial && (resolved.resourceClass == agentResourceCustom ||
-		resolved.resourceClass == agentResourceTeam ||
-		(resolved.access.Mode != "dedicated" && isCustomDedicatedUser(resolved.user, resolved.packageName)))
+		isCustomDedicatedUser(resolved.user, resolved.packageName))
 	allowPro := resolved.resourceClass == agentResourcePro && !resolved.highSpeedQuotaExhausted
 	body, contentType, err := subscription.Render(format, subscription.RenderInput{
 		UserID:      resolved.user.ID,

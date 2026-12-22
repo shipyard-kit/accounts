@@ -17,20 +17,17 @@ import (
 )
 
 // Exercise the actual polling, event-stream and status routes with the same
-// credentials. A malformed dedicated scope must never become public access,
-// including when the request uses the credential's own Agent ID.
+// credentials. Legacy dedicated/team scopes stay closed across every route.
 func TestAgentUserIsolationAcrossRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 	st := store.NewMemoryStore()
 	teamStore := st.(store.NetworkTeamStore)
-	userIDs := map[string]string{}
-	for _, name := range []string{"public", "alpha", "beta", "expired", "inactive", "removed", "emailblocked", "proxyblocked"} {
+	for _, name := range []string{"public", "emailblocked", "proxyblocked"} {
 		user := &store.User{Name: name, Email: name + "@example.invalid", Role: store.RoleUser, Active: true, EmailVerified: true, ProxyUUID: "proxy-" + name}
 		if err := st.CreateUser(ctx, user); err != nil {
 			t.Fatal(err)
 		}
-		userIDs[name] = user.ID
 		if name == "emailblocked" {
 			if err := st.AddToBlacklist(ctx, user.Email); err != nil {
 				t.Fatal(err)
@@ -41,44 +38,34 @@ func TestAgentUserIsolationAcrossRoutes(t *testing.T) {
 			if err := st.UpsertAccountQuotaState(ctx, &store.AccountQuotaState{AccountUUID: user.ID, ProxyAccessState: "paused"}); err != nil {
 				t.Fatal(err)
 			}
-			continue
 		}
-		if name == "public" {
-			continue
-		}
-		validUntil := time.Now().Add(time.Hour)
-		if name == "expired" {
-			validUntil = time.Now().Add(-time.Minute)
-		}
-		if err := teamStore.PutNetworkTeam(ctx, store.NetworkTeam{ID: name, Name: name, MemberLimit: 10, Active: name != "inactive", ValidFrom: time.Now().Add(-time.Hour), ValidUntil: validUntil}, &store.AuditLog{}); err != nil {
-			t.Fatal(err)
-		}
-		for _, teamID := range []string{"", name} {
-			if name == "removed" && teamID != "" {
-				continue
-			}
-			if err := teamStore.PutNetworkMembership(ctx, store.NetworkMembership{UserID: user.ID, TeamID: teamID, DedicatedOnly: true}, &store.AuditLog{}); err != nil {
-				t.Fatal(err)
-			}
-		}
+	}
+	legacyUser := &store.User{Name: "legacy", Email: "legacy@example.invalid", Role: store.RoleUser, Active: true, EmailVerified: true, ProxyUUID: "proxy-legacy"}
+	if err := st.CreateUser(ctx, legacyUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := teamStore.PutNetworkTeam(ctx, store.NetworkTeam{ID: "alpha", Name: "alpha", MemberLimit: 10, Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)}, &store.AuditLog{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := teamStore.PutNetworkMembership(ctx, store.NetworkMembership{UserID: legacyUser.ID, DedicatedOnly: true}, &store.AuditLog{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := teamStore.PutNetworkMembership(ctx, store.NetworkMembership{UserID: legacyUser.ID, TeamID: "alpha", DedicatedOnly: true}, &store.AuditLog{}); err != nil {
+		t.Fatal(err)
 	}
 	cases := []struct {
 		id     string
 		groups []string
 		status int
-		email  string
 	}{
-		{"public", nil, 200, "public@example.invalid"},
-		{"alpha", []string{"team:alpha", "access:dedicated-only"}, 200, "alpha@example.invalid"},
-		{"beta", []string{"team:beta"}, 200, "beta@example.invalid"},
-		{"expired", []string{"team:expired"}, 200, ""},
-		{"inactive", []string{"team:inactive"}, 200, ""},
-		{"removed", []string{"team:removed"}, 200, ""},
-		{"unbound", []string{"access:dedicated-only"}, 403, ""},
-		{"ambiguous", []string{"team:alpha", "team:beta"}, 403, ""},
-		{"user-role", []string{"team-admin:alpha"}, 403, ""},
-		{"wrong-case", []string{"TEAM:alpha"}, 403, ""},
-		{"wrong-marker", []string{"Access:Dedicated-Only"}, 403, ""},
+		{"public", nil, 200},
+		{"alpha", []string{"team:alpha", "access:dedicated-only"}, 403},
+		{"beta", []string{"team:beta"}, 403},
+		{"unbound", []string{"access:dedicated-only"}, 403},
+		{"ambiguous", []string{"team:alpha", "team:beta"}, 403},
+		{"user-role", []string{"team-admin:alpha"}, 403},
+		{"wrong-case", []string{"TEAM:alpha"}, 403},
+		{"wrong-marker", []string{"Access:Dedicated-Only"}, 403},
 	}
 	credentials := make([]agentserver.Credential, 0, len(cases))
 	for _, tc := range cases {
@@ -130,12 +117,8 @@ func TestAgentUserIsolationAcrossRoutes(t *testing.T) {
 						if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 							t.Fatal(err)
 						}
-						wantCount := 0
-						if tc.email != "" {
-							wantCount = 1
-						}
-						if payload.Total != wantCount || len(payload.Clients) != wantCount || (wantCount > 0 && payload.Clients[0].Email != tc.email) {
-							t.Fatalf("cross-scope client list: %+v", payload)
+						if payload.Total != 2 || len(payload.Clients) != 2 {
+							t.Fatalf("expected public + unblocked legacy user, got %+v", payload)
 						}
 						revision = payload.Revision
 						if revision == "" {
@@ -143,8 +126,6 @@ func TestAgentUserIsolationAcrossRoutes(t *testing.T) {
 						}
 						return
 					}
-					// The event must describe this credential's client list, rather
-					// than the public or another team's revision.
 					scanner := bufio.NewScanner(resp.Body)
 					for scanner.Scan() {
 						if strings.HasPrefix(scanner.Text(), "data: ") {
@@ -159,7 +140,6 @@ func TestAgentUserIsolationAcrossRoutes(t *testing.T) {
 			}
 		})
 	}
-	// Changing the header, query or report body cannot select another scope.
 	for _, pair := range [][2]string{{"public", "alpha"}, {"alpha", "beta"}, {"alpha", "public"}} {
 		for _, path := range []string{"/users", "/users/events", "/status"} {
 			for _, selector := range []string{"header", "query"} {
@@ -184,60 +164,18 @@ func TestAgentUserIsolationAcrossRoutes(t *testing.T) {
 			}
 		}
 	}
-	t.Run("remove-member-on-open-stream", func(t *testing.T) {
-		streamCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, server.URL+"/api/agent-server/v1/users/events", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer alpha-token")
-		resp, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("stream: HTTP %d", resp.StatusCode)
-		}
-		scanner := bufio.NewScanner(resp.Body)
-		readRevision := func() string {
-			t.Helper()
-			for scanner.Scan() {
-				if strings.HasPrefix(scanner.Text(), "data: ") {
-					return strings.TrimPrefix(scanner.Text(), "data: ")
-				}
-			}
-			t.Fatalf("stream ended before revocation event: %v", scanner.Err())
-			return ""
-		}
-		initial := readRevision()
-		if err := teamStore.PutNetworkMembership(ctx, store.NetworkMembership{UserID: userIDs["alpha"], DedicatedOnly: true}, &store.AuditLog{}); err != nil {
-			t.Fatal(err)
-		}
-		if next := readRevision(); next == initial {
-			t.Fatal("member removal did not change the existing stream's revision")
-		}
-		h := &handler{store: st}
-		for _, groups := range [][]string{nil, {"team:alpha"}, {"team:beta"}} {
-			clients, _, err := h.authorizedAgentClients(ctx, groups)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, client := range clients {
-				if client.Email == "alpha@example.invalid" {
-					t.Fatalf("removed member still distributed in scope %v", groups)
-				}
-			}
-		}
-	})
 }
 
-func TestAgentClientsRequireNetworkTeamStore(t *testing.T) {
-	// Hide the optional team interface to represent an unsupported store.
-	h := &handler{store: struct{ store.Store }{store.NewMemoryStore()}}
+func TestAgentClientsDoNotRequireNetworkTeamStore(t *testing.T) {
+	st := store.NewMemoryStore()
+	if err := st.CreateUser(context.Background(), &store.User{
+		Name: "p", Email: "p@example.invalid", Active: true, EmailVerified: true, ProxyUUID: "uuid-p",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{store: struct{ store.Store }{st}}
 	clients, revision, err := h.authorizedAgentClients(context.Background(), nil)
-	if err == nil || len(clients) != 0 || revision != "" {
-		t.Fatalf("unsupported store must fail closed: clients=%v revision=%q err=%v", clients, revision, err)
+	if err != nil || len(clients) != 1 || revision == "" {
+		t.Fatalf("plain store without NetworkTeamStore should work: clients=%v revision=%q err=%v", clients, revision, err)
 	}
 }

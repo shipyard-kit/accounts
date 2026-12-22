@@ -221,7 +221,7 @@ func TestSubscriptionUpgradeAppliesImmediatelyWithoutResettingUsageTwice(t *test
 			t.Fatal(err)
 		}
 	}
-	if err := h.applyPlanUpgradeQuota(ctx, user.ID, 100, 200, start, end); err != nil {
+	if err := h.applyPlanUpgradeDualQuota(ctx, user.ID, 100, 200, 0, 0, start, end); err != nil {
 		t.Fatal(err)
 	}
 	quota, _ := st.GetAccountQuotaState(ctx, user.ID)

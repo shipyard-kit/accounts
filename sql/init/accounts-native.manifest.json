@@ -1,12 +1,12 @@
 {
   "format": 1,
-  "migration_version": 2026120501,
-  "schema_sha256": "90247a331fa275a4a484f2db07153649e5ebbe9910aa068824ba57662fbba89e",
+  "migration_version": 2026122101,
+  "schema_sha256": "26950c1a17b0be95b5f574bededd5228c86408a6fc0915a5c489813b5fa82eba",
   "business_table_count": 80,
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
-      "sha256": "d03b8f7e90616568e5752f5405d43fe53ae20de5a03dbbd6d8eeb9e57580ebe6"
+      "sha256": "d6ecf103b5f71589f5f327268bbdd27dbdf60f7553430247969ac52e5efcdacc"
     },
     {
       "path": "internal/model/admin_setting.go",
@@ -14,11 +14,11 @@
     },
     {
       "path": "internal/model/email_campaigns.go",
-      "sha256": "e38f5da25c297ed28e4c3d739655c30aa9d62ac9ce328e0f5747a5fbfbe70dda"
+      "sha256": "52ce2201f7b9b6bcaa2bbca2f09899aa5baee75bbecd06f043a8a94d2a8c2be4"
     },
     {
       "path": "internal/model/email_preferences.go",
-      "sha256": "23fe94b8eb75d5cd61df54a3ca1a318b159522b9811bd4021fcb5c807793b734"
+      "sha256": "48debe03f486f61043461d046014448a061ed486fefcfd7e223b750e337fa37f"
     },
     {
       "path": "internal/model/homepage_video_setting.go",
@@ -171,6 +171,22 @@
     {
       "path": "sql/migrations/2026120501_account_deletion_intake.up.sql",
       "sha256": "7e792aef4d4bbd87e5e0601f3e99670f6471116c88b84a35cf83369f3f54922b"
+    },
+    {
+      "path": "sql/migrations/2026120901_proxy_pause_provenance.up.sql",
+      "sha256": "96301b555def0b4c7bfb1e91fabea1e23c6058e258459a40dc33dd80696fb7be"
+    },
+    {
+      "path": "sql/migrations/2026121501_email_onboarding_automation.up.sql",
+      "sha256": "e856086eb60025118779bdc7d8221541a93a9d012302f1ab657e9ac1cc10fc91"
+    },
+    {
+      "path": "sql/migrations/2026121502_email_onboarding_builtin_presets.up.sql",
+      "sha256": "43f0d20404fb72e9c90825c1ea05116d3df4b10244267609a542b462099868ff"
+    },
+    {
+      "path": "sql/migrations/2026122101_email_onboarding_shipyard_products_urls.up.sql",
+      "sha256": "1b0b56ebfdda7eebbd150b28b962903c96bcfb3928c2aff2975ec18858980862"
     },
     {
       "path": "sql/schema.sql",

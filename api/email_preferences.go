@@ -179,7 +179,7 @@ func (h *handler) previewMarketingFooter(c *gin.Context) {
 func renderMarketingFooter(s service.EmailManagementSettings, prefURL, unsubURL string) (string, string) {
 	reason := "你收到此邮件，是因为你已订阅相应类别的产品更新与优惠。"
 	notice := "退订不会取消套餐；必要的账户、安全与账单通知仍会发送。"
-	identity := s.CompanyName + " · " + s.PostalAddress + " · " + s.ContactEmail
+	identity := service.FormatEmailIdentity(s)
 	plain := reason + "\n管理邮件偏好：" + prefURL + "\n取消全部营销邮件：" + unsubURL + "\n" + notice + "\n" + identity
 	body := "<footer><p>" + reason + "</p><p><a href=\"" + html.EscapeString(prefURL) + "\">管理邮件偏好</a> · <a href=\"" + html.EscapeString(unsubURL) + "\">取消全部营销邮件</a></p><p>" + notice + "</p><p>" + html.EscapeString(identity) + "</p></footer>"
 	return plain, body

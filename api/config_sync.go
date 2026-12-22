@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,11 +32,6 @@ func (h *handler) syncConfigSnapshot(c *gin.Context) {
 	h.respondSyncConfigSnapshot(c)
 }
 
-func (h *handler) syncConfig(c *gin.Context) {
-	// Backward-compatible endpoint: old clients call POST /api/auth/config/sync.
-	h.respondSyncConfigSnapshot(c)
-}
-
 func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 	user, ok := h.requireAuthenticatedUser(c)
 	if !ok {
@@ -50,6 +46,10 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		return
 	} else if blocked {
 		respondError(c, 403, "proxy_access_blocked", "proxy access is blocked")
+		return
+	}
+	if err := h.ensureReviewProxyUUID(c.Request.Context(), user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
 		return
 	}
 	if strings.TrimSpace(user.ProxyUUID) == "" {
@@ -92,18 +92,6 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		}
 		selectedPools = filtered
 	}
-	teamHosts := []string{}
-	if access.Mode == "dedicated" {
-		for _, pool := range selectedPools {
-			if pool.OpenToUsers {
-				teamHosts = append(teamHosts, pool.Entry)
-			}
-		}
-		if len(teamHosts) == 0 {
-			respondError(c, 503, "team_nodes_unavailable", "dedicated team nodes are unavailable")
-			return
-		}
-	}
 
 	sinceVersion := int64(0)
 	if raw := strings.TrimSpace(c.Query("since_version")); raw != "" {
@@ -115,27 +103,27 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		sinceVersion = v
 	}
 
-	version := deriveSyncVersion(user)
-	updatedAt := time.Now().UTC()
-	if !user.UpdatedAt.IsZero() {
-		updatedAt = user.UpdatedAt.UTC()
-	}
+	version, updatedAt := h.effectiveSyncVersionAndTime(c.Request.Context(), user)
 
-	// Team authorization and node health are independent of user.UpdatedAt.
-	changed := sinceVersion < version || access.Configured || access.Mode == "dedicated"
+	changed := store.HasReviewAccess(user) || sinceVersion < version || access.Configured
 	renderedJSON := ""
 	digest := ""
 	warnings := []string{}
 	if changed {
 		var err error
-		if access.Mode == "dedicated" {
-			renderedJSON, digest, warnings, err = renderDedicatedClientConfig(user, teamHosts[0], poolXHTTPPath(envOrDefault("XRAY_XHTTP_PATH", defaultXHTTPPath), resourceClass))
+		if store.HasReviewAccess(user) {
+			for _, pool := range selectedPools {
+				if pool.OpenToUsers && pool.Entry == reviewEntry {
+					renderedJSON, digest, warnings, err = renderNetworkXrayConfig(user, reviewEntry)
+					break
+				}
+			}
+			if err != nil || renderedJSON == "" {
+				respondError(c, 503, "review_node_unavailable", "review node unavailable")
+				return
+			}
 		} else {
 			renderedJSON, digest, warnings, err = h.renderUserXrayConfig(user)
-		}
-		if err != nil && access.Mode == "dedicated" {
-			respondError(c, 503, "team_config_unavailable", "team configuration is unavailable")
-			return
 		}
 		if err != nil {
 			slog.Warn(
@@ -170,7 +158,7 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		case agentResourcePro:
 			hasPro = !quotaStatus.gateEnabled || !quotaStatus.highSpeedExhausted
 			hasMedia = !quotaStatus.gateEnabled || !quotaStatus.vpsExhausted
-		case agentResourceCustom, agentResourceTeam:
+		case agentResourceCustom:
 			hasCustom = true
 		default:
 			hasMedia = true
@@ -264,6 +252,7 @@ func (h *handler) respondSyncConfigSnapshot(c *gin.Context) {
 		}
 	}
 
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"network_access": access,
 		"schema_version": 1,
@@ -332,6 +321,35 @@ func deriveSyncVersion(user *store.User) int64 {
 		return user.CreatedAt.UTC().Unix()
 	}
 	return time.Now().UTC().Unix()
+}
+
+func (h *handler) effectiveSyncVersionAndTime(ctx context.Context, user *store.User) (int64, time.Time) {
+	version := deriveSyncVersion(user)
+	updatedAt := time.Now().UTC()
+	if user != nil && !user.UpdatedAt.IsZero() {
+		updatedAt = user.UpdatedAt.UTC()
+	}
+	if user == nil || h.store == nil || strings.TrimSpace(user.ID) == "" {
+		return version, updatedAt
+	}
+	if quota, err := h.store.GetAccountQuotaState(ctx, user.ID); err == nil && quota != nil && !quota.UpdatedAt.IsZero() {
+		if ts := quota.UpdatedAt.UTC().Unix(); ts > version {
+			version = ts
+			updatedAt = quota.UpdatedAt.UTC()
+		}
+	}
+	if profile, err := h.store.GetAccountBillingProfile(ctx, user.ID); err == nil && profile != nil && !profile.UpdatedAt.IsZero() {
+		if ts := profile.UpdatedAt.UTC().Unix(); ts > version || (ts == version && profile.UpdatedAt.UTC().After(updatedAt)) {
+			version = ts
+			updatedAt = profile.UpdatedAt.UTC()
+		}
+	}
+	return version, updatedAt
+}
+
+func (h *handler) effectiveSyncVersion(ctx context.Context, user *store.User) int64 {
+	version, _ := h.effectiveSyncVersionAndTime(ctx, user)
+	return version
 }
 
 func (h *handler) renderUserXrayConfig(user *store.User) (string, string, []string, error) {

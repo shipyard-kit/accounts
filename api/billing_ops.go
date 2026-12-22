@@ -273,14 +273,17 @@ func (h *handler) adminGetBillingAccount(c *gin.Context) {
 		return
 	}
 
+	accessState, accessReason := networkAccessPresentation(user, profile, quota)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"user":               sanitizeUser(user, nil),
-		"billingProfile":     profile,
-		"quotaState":         quota,
-		"subscriptions":      sanitizedSubs,
-		"subscriptionRecord": record,
-		"ledger":             ledger,
+		"user":                sanitizeUser(user, nil),
+		"billingProfile":      profile,
+		"quotaState":          quota,
+		"networkAccessState":  accessState,
+		"networkAccessReason": accessReason,
+		"subscriptions":       sanitizedSubs,
+		"subscriptionRecord":  record,
+		"ledger":              ledger,
 	})
 }
 
@@ -437,16 +440,30 @@ func (h *handler) adminAdjustQuota(c *gin.Context) {
 		// No quota row yet is a normal state for accounts that predate
 		// entitlement sync; create one rather than making the operator go
 		// assign a plan first.
-		state = &store.AccountQuotaState{AccountUUID: user.ID}
+		state = &store.AccountQuotaState{AccountUUID: user.ID, ProxyAccessState: "active"}
 	}
 
 	before := map[string]any{
 		"remaining_included_quota":   state.RemainingIncludedQuota,
 		"remaining_high_speed_quota": state.RemainingHighSpeedQuota,
+		"proxy_access_state":         state.ProxyAccessState,
 	}
 	state.RemainingIncludedQuota = req.RemainingIncludedQuota
 	if req.RemainingHighSpeedQuota != nil {
 		state.RemainingHighSpeedQuota = *req.RemainingHighSpeedQuota
+	}
+	if state.QuotaExhaustedPause {
+		profile, _ := h.store.GetAccountBillingProfile(ctx, user.ID)
+		trial := (profile != nil && strings.EqualFold(strings.TrimSpace(profile.PackageName), "trial")) ||
+			(store.IsOneTimeTrialMember(user) && !store.IsWhitelistFreeMember(user))
+		hasAllowance := state.RemainingIncludedQuota > 0 ||
+			(!trial && dualBucketProGateEnabled() && profile != nil && profile.HighSpeedQuotaBytes > 0 && state.RemainingHighSpeedQuota > 0)
+		if hasAllowance && (profile == nil || !strings.EqualFold(strings.TrimSpace(profile.PackageName), "paused")) {
+			if !state.OperatorPaused {
+				state.ProxyAccessState = "active"
+			}
+			state.QuotaExhaustedPause = false
+		}
 	}
 	state.EffectiveAt = time.Now().UTC()
 	if err := h.store.UpsertAccountQuotaState(ctx, state); err != nil {
@@ -457,6 +474,7 @@ func (h *handler) adminAdjustQuota(c *gin.Context) {
 	after := map[string]any{
 		"remaining_included_quota":   state.RemainingIncludedQuota,
 		"remaining_high_speed_quota": state.RemainingHighSpeedQuota,
+		"proxy_access_state":         state.ProxyAccessState,
 	}
 	if err := h.recordAudit(ctx, actor.ID, store.AuditActionQuotaAdjust,
 		auditDetails(user.ID, reason, before, after)); err != nil {

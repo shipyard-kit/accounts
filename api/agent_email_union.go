@@ -33,6 +33,9 @@ func publicUnionEmails(groups []string) []string {
 	return normalized
 }
 func publicUnionEmailMatches(groups []string, user *store.User) bool {
+	if store.IsReviewTarget(user) {
+		return false
+	}
 	emails := publicUnionEmails(groups)
 	return len(emails) > 0 && agentEmailAllowed(emails, user)
 }
@@ -45,13 +48,6 @@ func (h *handler) resolveScopedAgent(c *gin.Context, credential agentserver.Iden
 	if !ok {
 		return identity, false
 	}
-	if e, ok := teamEnrollment(c); ok && e.Status != "approved" {
-		if c.GetHeader("X-Agent-Allowed-Emails") != "" || c.GetHeader("X-Agent-Email-Policy") != "" {
-			respondError(c, 400, "agent_email_policy_invalid", "team nodes do not support email extensions")
-			return identity, false
-		}
-		return identity, true
-	}
 	scope, valid := agentResourceScope(identity.Groups)
 	if !valid {
 		respondError(c, 403, "agent_scope_invalid", "invalid node scope")
@@ -60,13 +56,6 @@ func (h *handler) resolveScopedAgent(c *gin.Context, credential agentserver.Iden
 	raw := c.GetHeader("X-Agent-Allowed-Emails")
 	policy := c.GetHeader("X-Agent-Email-Policy")
 	if scope.ResourceClass == agentResourceCustom {
-		return identity, true
-	}
-	if scope.ResourceClass == agentResourceTeam {
-		if raw != "" || policy != "" {
-			respondError(c, 400, "agent_email_policy_invalid", "team nodes do not support email extensions")
-			return identity, false
-		}
 		return identity, true
 	}
 	groups := make([]string, 0, len(identity.Groups))

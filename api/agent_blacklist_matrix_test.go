@@ -60,11 +60,10 @@ func TestAgentBlacklistAcrossEveryResourceClass(t *testing.T) {
 		class        string
 		groups, want []string
 	}{
-		{"shared", []string{"resource:shared"}, []string{"free@example.test", "plus@example.test", "pro@example.test"}},
-		{"free", []string{"resource:free"}, []string{"free@example.test", "plus@example.test", "pro@example.test"}},
+		{"shared", []string{"resource:shared"}, []string{"admin@example.test", "free@example.test", "member@example.test", "other@example.test", "plus@example.test", "pro@example.test"}},
+		{"free", []string{"resource:free"}, []string{"admin@example.test", "free@example.test", "member@example.test", "other@example.test", "plus@example.test", "pro@example.test"}},
 		{"plus", []string{"resource:plus"}, []string{"plus@example.test", "pro@example.test"}},
 		{"pro", []string{"resource:pro"}, []string{"pro@example.test"}},
-		{"team", []string{"team:a"}, []string{"admin@example.test", "member@example.test"}},
 	} {
 		t.Run(tc.class, func(t *testing.T) {
 			clients, _, err := h.authorizedAgentClients(ctx, tc.groups)
@@ -80,5 +79,8 @@ func TestAgentBlacklistAcrossEveryResourceClass(t *testing.T) {
 				t.Fatalf("clients=%v want=%v", got, tc.want)
 			}
 		})
+	}
+	if _, _, err := h.authorizedAgentClients(ctx, []string{"team:a"}); err == nil {
+		t.Fatal("retired team scope should fail closed")
 	}
 }

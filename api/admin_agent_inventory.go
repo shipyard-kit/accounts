@@ -117,10 +117,9 @@ func (h *handler) adminAgentInventory(c *gin.Context) {
 	}
 
 	// This is the proxy inventory, independent of the operator's personal plan.
-	// Team enrollments and dedicated nodes remain on their scoped endpoint.
 	var snapshots []agentserver.StatusSnapshot
 	if h.agentStatusReader != nil {
-		snapshots = h.enrollmentStatusReader().Statuses()
+		snapshots = h.agentStatusReader.Statuses()
 	}
 	snapshots = mergeAgentsFromStore(c.Request.Context(), snapshots, h.store)
 	entries := make([]agentInventoryEntry, 0, len(snapshots))
@@ -131,7 +130,7 @@ func (h *handler) adminAgentInventory(c *gin.Context) {
 			continue
 		}
 		class, _ := reportedResourceClass(snapshot)
-		if class == "" || class == agentResourceTeam || managedTeam(snapshot.Agent.Groups) {
+		if class == "" || managedTeam(snapshot.Agent.Groups) {
 			continue
 		}
 		clients := snapshot.Report.Xray.Clients

@@ -657,7 +657,7 @@ func (s *postgresStore) ListSubscriptionExtensions(ctx context.Context, userUUID
 
 func (s *postgresStore) ReferralExtensionEnd(ctx context.Context, subscriptionUUID string) (time.Time, error) {
 	var end sql.NullTime
-	err := s.db.QueryRowContext(ctx, `SELECT (p.base_end + COALESCE(e.days,0) * interval '1 day')
+	err := s.projection(ctx).QueryRowContext(ctx, `SELECT (p.base_end + COALESCE(e.days,0) * interval '1 day')
 FROM public.subscriptions s
 CROSS JOIN LATERAL (
   SELECT MAX(fi.service_period_end) AS base_end

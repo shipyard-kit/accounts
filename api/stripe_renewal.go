@@ -120,6 +120,9 @@ func (h *handler) stripeRenewalPreview(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !requireVerifiedEmailForBilling(c, user) {
+		return
+	}
 	if h.isReadOnlyAccount(user) {
 		respondError(c, 403, "read_only_account", "demo account is read-only")
 		return
@@ -161,6 +164,9 @@ func (h *handler) stripeRenewalPreview(c *gin.Context) {
 func (h *handler) stripeRenewalApply(c *gin.Context) {
 	user, ok := h.requireAuthenticatedUser(c)
 	if !ok {
+		return
+	}
+	if !requireVerifiedEmailForBilling(c, user) {
 		return
 	}
 	if h.isReadOnlyAccount(user) {
@@ -228,6 +234,7 @@ func (h *handler) stripeRenewalApply(c *gin.Context) {
 		respondError(c, 503, "renewal_reconciliation_required", "Schedule confirmed; local receipt needs reconciliation")
 		return
 	}
+	h.invalidateAgentUsersCache()
 	c.Data(200, "application/json", receipt)
 }
 

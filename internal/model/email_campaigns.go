@@ -19,17 +19,22 @@ type EmailCampaign struct {
 }
 
 type EmailOnboardingStep struct {
-	ID          string    `gorm:"primaryKey;type:text" json:"id"`
-	Version     uint64    `gorm:"not null" json:"version"`
-	Enabled     bool      `gorm:"not null" json:"enabled"`
-	Subject     string    `gorm:"not null;type:text" json:"subject"`
-	Body        string    `gorm:"not null;type:text" json:"body"`
-	ActionLabel string    `gorm:"not null;type:text" json:"actionLabel"`
-	ActionURL   string    `gorm:"not null;type:text" json:"actionUrl"`
-	DelayHours  int       `gorm:"not null" json:"delayHours"`
-	ActivatedAt time.Time `gorm:"not null" json:"activatedAt"`
-	UpdatedBy   string    `gorm:"not null;type:text" json:"updatedBy"`
-	UpdatedAt   time.Time `gorm:"not null" json:"updatedAt"`
+	ID                  string    `gorm:"primaryKey;type:text" json:"id"`
+	Version             uint64    `gorm:"not null" json:"version"`
+	Enabled             bool      `gorm:"not null" json:"enabled"`
+	Subject             string    `gorm:"not null;type:text" json:"subject"`
+	Body                string    `gorm:"not null;type:text" json:"body"`
+	ActionLabel         string    `gorm:"not null;type:text" json:"actionLabel"`
+	ActionURL           string    `gorm:"not null;type:text" json:"actionUrl"`
+	DelayHours          int       `gorm:"not null" json:"delayHours"`
+	ActivatedAt         time.Time `gorm:"not null" json:"activatedAt"`
+	UpdatedBy           string    `gorm:"not null;type:text" json:"updatedBy"`
+	UpdatedAt           time.Time `gorm:"not null" json:"updatedAt"`
+	SubjectEn           string    `gorm:"not null;type:text;default:''" json:"subjectEn"`
+	BodyEn              string    `gorm:"not null;type:text;default:''" json:"bodyEn"`
+	ActionLabelEn       string    `gorm:"not null;type:text;default:''" json:"actionLabelEn"`
+	MaxAgeHours         int       `gorm:"not null;default:0" json:"maxAgeHours"`
+	SkipPaidSubscribers bool      `gorm:"not null;default:false" json:"skipPaidSubscribers"`
 }
 
 type EmailDelivery struct {

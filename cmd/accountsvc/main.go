@@ -894,9 +894,9 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 		},
 		{
 			PlanID:             store.BillingPlanPlus,
-			DisplayName:        "Plus · 20 GB",
+			DisplayName:        "Plus Go",
 			Kind:               "subscription",
-			IncludedQuotaBytes: 20 * 1024 * 1024 * 1024, // 20 GiB per month
+			IncludedQuotaBytes: 30 * 1024 * 1024 * 1024, // 30 GiB per month
 			PackageName:        "plus",
 			PriceAmount:        2000,
 			PriceCurrency:      "CNY",
@@ -918,11 +918,11 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 		},
 		{
 			PlanID:             store.BillingPlanPlusMonthly2026,
-			DisplayName:        "Plus · 30 GB",
+			DisplayName:        "Plus",
 			Kind:               "subscription",
-			IncludedQuotaBytes: 30 * 1024 * 1024 * 1024, // 30 GiB per month
+			IncludedQuotaBytes: 60 * 1024 * 1024 * 1024, // 60 GiB per month
 			PackageName:        "plus",
-			PriceAmount:        3000,
+			PriceAmount:        3900,
 			PriceCurrency:      "CNY",
 			PriceUnit:          "month",
 			Features: map[string]any{
@@ -944,10 +944,10 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 			PlanID:              store.BillingPlanProMonthlyV2,
 			DisplayName:         "Pro 月付",
 			Kind:                "subscription",
-			IncludedQuotaBytes:  50 * 1024 * 1024 * 1024, // 50 GiB VPS per month
+			IncludedQuotaBytes:  60 * 1024 * 1024 * 1024, // 60 GiB VPS per month
 			HighSpeedQuotaBytes: 30 * 1024 * 1024 * 1024, // 30 GiB high-speed per month
 			PackageName:         "pro",
-			PriceAmount:         5000,
+			PriceAmount:         5900,
 			PriceCurrency:       "CNY",
 			PriceUnit:           "month",
 			Features: map[string]any{
@@ -959,7 +959,7 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 				"audience":    "订阅用户",
 				"highlight":   true,
 				"comparison_matrix": map[string]any{
-					"resources": "50GB Media-Pool + 30GB Pro-EC2-Pool",
+					"resources": "60GB Media-Pool + 30GB Pro-EC2-Pool",
 					"exit_ip":   "Pro 专属高速节点",
 				},
 			},
@@ -967,71 +967,21 @@ func ensureDefaultBillingPlans(ctx context.Context, st store.Store) error {
 			SortOrder: 20,
 		},
 		{
-			PlanID:              store.BillingPlanProYearlyV2,
-			DisplayName:         "Pro 年付",
-			Kind:                "subscription",
-			IncludedQuotaBytes:  50 * 1024 * 1024 * 1024, // 50 GiB VPS per natural month
-			HighSpeedQuotaBytes: 30 * 1024 * 1024 * 1024, // 30 GiB high-speed per natural month
-			PackageName:         "pro",
-			PriceAmount:         50000,
-			PriceCurrency:       "CNY",
-			PriceUnit:           "year",
-			Features: map[string]any{
-				"family":      "pro",
-				"tier_rank":   20,
-				"quota_cycle": "natural_month",
-				"fast_lane":   map[string]any{"mode": "quota"},
-				"dunning":     map[string]any{"policy": "pause_traffic", "grace_days": 3},
-				"audience":    "订阅用户",
-				"comparison_matrix": map[string]any{
-					"resources": "50GB/月 Media-Pool + 30GB/月 Pro-EC2-Pool",
-					"exit_ip":   "Pro 专属高速节点",
-				},
-			},
-			Active:    true,
-			SortOrder: 25,
-		},
-		{
-			PlanID:             "CUSTOM-NODE-MONTHLY-2026",
-			DisplayName:        "定制节点",
-			Kind:               "subscription",
-			IncludedQuotaBytes: 0,
-			PackageName:        "custom",
-			PriceAmount:        8000,
-			PriceCurrency:      "CNY",
-			PriceUnit:          "month",
-			Features: map[string]any{
-				"family":        "custom",
-				"tier_rank":     30,
-				"checkout_mode": "subscription",
-				"audience":      "订阅用户",
-				"quota_label":   "独享IP · 独享节点",
-				"dunning":       map[string]any{"policy": "pause_traffic", "grace_days": 3},
-				"comparison_matrix": map[string]any{
-					"resources":  "独享节点",
-					"exit_ip":    "独享IP",
-					"ip_changes": "每个月免费更换一次，再次更换10元/次",
-				},
-			},
-			Active:    true,
-			SortOrder: 40,
-		},
-		{
 			PlanID:             "CUSTOM-AI-CONSULT-2026",
-			DisplayName:        "开源解决方案/AI工具咨询",
+			DisplayName:        "Custom 节点和咨询",
 			Kind:               "service",
 			IncludedQuotaBytes: 0,
 			PackageName:        "custom",
 			PriceAmount:        10000,
 			PriceCurrency:      "CNY",
-			PriceUnit:          "hour",
+			PriceUnit:          "once",
 			Features: map[string]any{
 				"family":           "custom",
 				"tier_rank":        30,
 				"checkout_mode":    "payment",
 				"price_unit_label": "小时/次",
 				"audience":         "面向非订阅用户的付费服务",
-				"description":      "支持：MacOS Windows Linux IOS Android，不支持：国产华为纯血鸿蒙系统",
+				"description":      "定制节点与开源解决方案/AI工具咨询（100元/小时/次；支持：MacOS Windows Linux IOS Android，不支持：国产华为纯血鸿蒙系统）",
 				"dunning":          map[string]any{"policy": "none", "grace_days": 3},
 				"comparison_matrix": map[string]any{
 					"support": "MacOS / Windows / Linux / IOS / Android（不支持国产华为纯血鸿蒙系统）",

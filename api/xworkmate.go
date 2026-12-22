@@ -141,32 +141,6 @@ func (h *handler) validateFrontendURL(raw string) string {
 	return ""
 }
 
-func buildOAuthState(frontendURL string) string {
-	nonce := generateRandomState()
-	trimmed := strings.TrimSpace(frontendURL)
-	if trimmed == "" {
-		return nonce
-	}
-	encoded := base64.RawURLEncoding.EncodeToString([]byte(trimmed))
-	return nonce + "." + encoded
-}
-
-func parseOAuthStateFrontendURL(state string) string {
-	parts := strings.SplitN(strings.TrimSpace(state), ".", 2)
-	if len(parts) != 2 {
-		return ""
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(decoded))
-}
-
-func generateRandomState() string {
-	return (&handler{}).generateState()
-}
-
 func (h *handler) currentAuthenticatedUser(c *gin.Context) (*store.User, bool) {
 	userID := strings.TrimSpace(auth.GetUserID(c))
 	if userID == "" || userID == "system" {

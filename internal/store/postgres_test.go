@@ -22,7 +22,8 @@ func TestProxyBlockedAccountsOnlyUseExplicitAccessPauses(t *testing.T) {
 	defer db.Close()
 	s := &postgresStore{db: db}
 	query := `SELECT q.account_uuid FROM account_quota_states q
-		WHERE q.suspend_state = 'suspended' OR q.proxy_access_state = 'paused'`
+		WHERE q.suspend_state = 'suspended' OR q.proxy_access_state = 'paused' OR q.operator_paused`
+	mock.ExpectExec("SELECT public.expire_account_monthly_usage_reset").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(query)).WillReturnRows(
 		sqlmock.NewRows([]string{"account_uuid"}).AddRow("suspended-user").AddRow("paused-user"),
 	)

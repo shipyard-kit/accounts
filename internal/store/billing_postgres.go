@@ -75,7 +75,7 @@ func (s *postgresStore) ListBillingPlans(ctx context.Context, includeInactive bo
 
 func (s *postgresStore) GetBillingPlan(ctx context.Context, planID string) (*BillingPlan, error) {
 	const query = `SELECT ` + billingPlanColumns + ` FROM billing_plans WHERE plan_id = $1`
-	plan, err := scanBillingPlan(s.db.QueryRowContext(ctx, query, normalizePlanID(planID)))
+	plan, err := scanBillingPlan(s.projection(ctx).QueryRowContext(ctx, query, normalizePlanID(planID)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrBillingPlanNotFound
 	}

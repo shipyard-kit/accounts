@@ -75,8 +75,10 @@ const (
 	BillingPlanProYearlyV2              = "PRO-YEARLY-V2"
 	BillingPlanUnlimitedBeta            = "UNLIMITED-BETA"
 	BillingPlanPaused                   = "PAUSED"
+	BillingPlanReview                   = "REVIEW-ACCESS"
 	DefaultProHighSpeedQuotaBytes int64 = 30 * 1024 * 1024 * 1024
 	DefaultOneTimeTrialQuotaBytes int64 = 5 * 1024 * 1024 * 1024
+	DefaultReviewQuotaBytes       int64 = 5 * 1024 * 1024 * 1024
 )
 
 var (

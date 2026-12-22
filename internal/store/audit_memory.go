@@ -38,6 +38,11 @@ func (s *memoryStore) InsertAuditLog(ctx context.Context, entry *AuditLog) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.appendAuditLogLocked(entry)
+	return nil
+}
+
+func (s *memoryStore) appendAuditLogLocked(entry *AuditLog) {
 	if strings.TrimSpace(entry.UUID) == "" {
 		entry.UUID = uuid.NewString()
 	}
@@ -45,7 +50,6 @@ func (s *memoryStore) InsertAuditLog(ctx context.Context, entry *AuditLog) error
 		entry.CreatedAt = time.Now().UTC()
 	}
 	s.auditLogs = append(s.auditLogs, cloneAuditLog(entry))
-	return nil
 }
 
 func (s *memoryStore) ListAuditLogs(ctx context.Context, filter AuditLogFilter) ([]AuditLog, error) {
@@ -84,7 +88,10 @@ func (s *memoryStore) ListAuditLogs(ctx context.Context, filter AuditLogFilter) 
 			continue
 		}
 		if target != "" {
-			value, _ := entry.Details["target_uuid"].(string)
+			value, ok := entry.Details["target_uuid"].(string)
+			if !ok {
+				value, _ = entry.Details["targetAccountUuid"].(string)
+			}
 			if value != target {
 				continue
 			}

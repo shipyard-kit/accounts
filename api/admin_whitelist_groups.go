@@ -92,11 +92,6 @@ func (h *handler) hasActiveCommercialEntitlement(ctx context.Context, user *stor
 	if store.SubscriptionSourcePlan(user.Groups) == "CUSTOM" || store.HasSubscriptionUnlimitedOverride(user, time.Now().UTC()) {
 		return true
 	}
-	if teamStore, ok := h.store.(store.NetworkTeamStore); ok {
-		if membership, err := teamStore.GetNetworkMembership(ctx, user.ID); err == nil && membership.TeamID != "" && membership.DedicatedOnly {
-			return true
-		}
-	}
 	profile, err := h.store.GetAccountBillingProfile(ctx, user.ID)
 	if err == nil && profile != nil {
 		group := store.MonthlyQuotaGroup(user)
@@ -137,6 +132,9 @@ func (h *handler) buildWhitelistGroupPayload(ctx context.Context) (whitelistGrou
 			member.RemainingIncludedQuota = state.RemainingIncludedQuota
 			if strings.TrimSpace(state.ProxyAccessState) != "" {
 				member.ProxyAccessState = state.ProxyAccessState
+				if state.ProxyPaused() {
+					member.ProxyAccessState = "paused"
+				}
 			}
 		}
 		member.HasPaidSubscription = h.hasActiveCommercialEntitlement(ctx, u)

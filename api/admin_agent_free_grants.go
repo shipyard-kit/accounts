@@ -230,10 +230,6 @@ func (h *handler) adminUpsertAgentFreeGrant(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "network_access_failed", "failed to evaluate network access")
 		return
 	}
-	if access.Mode == "dedicated" {
-		respondError(c, http.StatusConflict, "dedicated_user_ineligible", "team members cannot receive temporary public Free grants")
-		return
-	}
 
 	pkgName, err := h.billingPackageName(c.Request.Context(), targetUser)
 	if err != nil {

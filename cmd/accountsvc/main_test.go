@@ -146,8 +146,6 @@ func TestEnsureDefaultBillingPlansRetiresLegacyTrial(t *testing.T) {
 		store.BillingPlanPlus,
 		store.BillingPlanPlusMonthly2026,
 		store.BillingPlanProMonthlyV2,
-		store.BillingPlanProYearlyV2,
-		"CUSTOM-NODE-MONTHLY-2026",
 		"CUSTOM-AI-CONSULT-2026",
 	} {
 		if _, err := st.GetBillingPlan(ctx, planID); err != nil {

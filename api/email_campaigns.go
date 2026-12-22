@@ -93,38 +93,20 @@ func (h *handler) updateEmailCampaign(c *gin.Context) {
 	c.JSON(200, row)
 }
 
-// Audience classification reads persisted team membership and billing facts.
+// Audience classification reads custom whitelist attributes and billing facts.
 // A temporary unlimited override does not turn a Free user into a subscriber.
 func (h *handler) emailAudienceMatches(ctx context.Context, u *store.User, audience string, now time.Time) (bool, error) {
-	if u == nil || !u.Active || !u.EmailVerified || !strings.EqualFold(u.Role, store.RoleUser) || h.isReadOnlyAccount(u) {
+	if u == nil || !u.Active || !u.EmailVerified || !strings.EqualFold(u.Role, store.RoleUser) || h.isReadOnlyAccount(u) || store.IsReviewTarget(u) {
 		return false, nil
 	}
 	if audience == "all" {
 		return true, nil
 	}
-	team := false
-	if st, ok := h.store.(store.NetworkTeamStore); ok {
-		member, err := st.GetNetworkMembership(ctx, u.ID)
-		if err != nil {
-			return false, err
-		}
-		if member.TeamID != "" {
-			teams, err := st.ListNetworkTeams(ctx)
-			if err != nil {
-				return false, err
-			}
-			for _, t := range teams {
-				if t.ID == member.TeamID && t.Active && !now.Before(t.ValidFrom) && now.Before(t.ValidUntil) {
-					team = true
-					break
-				}
-			}
-		}
-	}
+	custom := isCustomDedicatedUser(u, "")
 	if audience == "team" {
-		return team, nil
+		return custom, nil
 	}
-	if team {
+	if custom {
 		return false, nil
 	}
 	subscribed := subscriptionValidityActive(u, now)
@@ -355,7 +337,10 @@ func (h *handler) getEmailOnboarding(c *gin.Context) {
 		emailCampaignError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"steps": rows})
+	c.JSON(200, gin.H{
+		"steps":   rows,
+		"presets": service.DefaultOnboardingSteps(time.Now().UTC()),
+	})
 }
 func (h *handler) putEmailOnboarding(c *gin.Context) {
 	actor, ok := h.requireEmailRoot(c)
@@ -363,7 +348,7 @@ func (h *handler) putEmailOnboarding(c *gin.Context) {
 		return
 	}
 	var row model.EmailOnboardingStep
-	limitReferralRequestBody(c, 20*1024)
+	limitReferralRequestBody(c, 64*1024)
 	if c.ShouldBindJSON(&row) != nil {
 		respondError(c, 400, "invalid_request", "invalid onboarding step")
 		return
@@ -426,6 +411,75 @@ func (h *handler) manageEmailSuppressions(c *gin.Context) {
 	c.JSON(200, gin.H{"suppressions": rows})
 }
 
+func onboardingCategory(id string) string {
+	switch id {
+	case "hello":
+		return ""
+	case "first_steps":
+		return "tutorials"
+	case "discover_more":
+		return "offers"
+	default:
+		return "tutorials"
+	}
+}
+
+func mergeBilingual(step model.EmailOnboardingStep) (string, string, string) {
+	subject := step.Subject
+	if strings.TrimSpace(step.SubjectEn) != "" {
+		merged := step.Subject + " | " + step.SubjectEn
+		if len(merged) <= 200 {
+			subject = merged
+		}
+	}
+	body := step.Body
+	if strings.TrimSpace(step.BodyEn) != "" {
+		body = step.Body + "\n\n----------------------------------------\nEnglish\n\n" + step.BodyEn
+	}
+	actionLabel := step.ActionLabel
+	if strings.TrimSpace(step.ActionLabelEn) != "" {
+		actionLabel = step.ActionLabel + " / " + step.ActionLabelEn
+	}
+	return subject, body, actionLabel
+}
+
+func recipientDisplayName(u *store.User) string {
+	if u == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(u.Name); name != "" {
+		return name
+	}
+	email := strings.TrimSpace(u.Email)
+	if at := strings.IndexByte(email, '@'); at > 0 {
+		return email[:at]
+	}
+	return email
+}
+
+func applyEmailVariables(text, name string, settings service.EmailManagementSettings, now time.Time) string {
+	text = strings.ReplaceAll(text, "{{name}}", name)
+	slackURL := strings.TrimSpace(settings.SlackInviteURL)
+	if slackURL != "" && settings.SlackInviteExpiresAt != nil && !now.Before(*settings.SlackInviteExpiresAt) {
+		slackURL = ""
+	}
+	if slackURL != "" {
+		return strings.ReplaceAll(text, "{{slack_url}}", slackURL)
+	}
+	if !strings.Contains(text, "{{slack_url}}") {
+		return text
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.Contains(line, "{{slack_url}}") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func renderAnnouncement(subject, body, label, link, name string) (string, string) {
 	subject = strings.ReplaceAll(subject, "{{name}}", name)
 	body = strings.ReplaceAll(body, "{{name}}", name)
@@ -438,23 +492,39 @@ func renderAnnouncement(subject, body, label, link, name string) (string, string
 	return plain, rendered
 }
 func (h *handler) enrollEmailOnboarding(ctx context.Context, u *store.User) error {
-	if h.db == nil || u == nil || !u.Active || !u.EmailVerified || u.Role != store.RoleUser {
+	if h.db == nil || u == nil || !u.Active || !u.EmailVerified || !strings.EqualFold(u.Role, store.RoleUser) || h.isReadOnlyAccount(u) {
 		return nil
 	}
 	steps, err := service.ListOnboardingSteps(ctx)
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
+	freeChecked := false
+	freeMatch := false
 	rows := []model.EmailDelivery{}
 	for _, s := range steps {
 		if !s.Enabled || u.CreatedAt.IsZero() || u.CreatedAt.Before(s.ActivatedAt) {
 			continue
 		}
-		category := "tutorials"
-		if s.ID == "hello" {
-			category = ""
+		if s.MaxAgeHours > 0 && now.After(u.CreatedAt.UTC().Add(time.Duration(s.MaxAgeHours)*time.Hour)) {
+			continue
 		}
-		rows = append(rows, newEmailDelivery(*u, "", s.ID, s.Subject, s.Body, s.ActionLabel, s.ActionURL, category, "important", "all", u.CreatedAt.UTC().Add(time.Duration(s.DelayHours)*time.Hour)))
+		if s.SkipPaidSubscribers {
+			if !freeChecked {
+				freeMatch, err = h.emailAudienceMatches(ctx, u, "free", now)
+				if err != nil {
+					return err
+				}
+				freeChecked = true
+			}
+			if !freeMatch {
+				continue
+			}
+		}
+		category := onboardingCategory(s.ID)
+		subject, body, actionLabel := mergeBilingual(s)
+		rows = append(rows, newEmailDelivery(*u, "", s.ID, subject, body, actionLabel, s.ActionURL, category, "important", "all", u.CreatedAt.UTC().Add(time.Duration(s.DelayHours)*time.Hour)))
 	}
 	return service.InsertEmailDeliveries(ctx, rows)
 }
@@ -578,19 +648,33 @@ func (h *handler) processEmailDelivery(ctx context.Context, row model.EmailDeliv
 	if blocked {
 		return finish("suppressed", "email_blacklisted")
 	}
+	now := time.Now().UTC()
 	if row.StepID != "" {
 		steps, err := service.ListOnboardingSteps(ctx)
 		if err != nil {
 			return finish("retry", "onboarding_lookup_unavailable")
 		}
-		enabled := false
-		for _, s := range steps {
-			if s.ID == row.StepID && s.Enabled && !u.CreatedAt.Before(s.ActivatedAt) {
-				enabled = true
+		var matchedStep *model.EmailOnboardingStep
+		for i := range steps {
+			if steps[i].ID == row.StepID {
+				matchedStep = &steps[i]
+				break
 			}
 		}
-		if !enabled {
+		if matchedStep == nil || !matchedStep.Enabled || row.CreatedAt.Before(matchedStep.ActivatedAt) {
 			return finish("cancelled", "onboarding_disabled")
+		}
+		if matchedStep.MaxAgeHours > 0 && now.After(u.CreatedAt.UTC().Add(time.Duration(matchedStep.MaxAgeHours)*time.Hour)) {
+			return finish("cancelled", "window_expired")
+		}
+		if matchedStep.SkipPaidSubscribers {
+			freeMatch, err := h.emailAudienceMatches(ctx, u, "free", now)
+			if err != nil {
+				return finish("retry", "audience_lookup_unavailable")
+			}
+			if !freeMatch {
+				return finish("suppressed", "paid_subscriber_skipped")
+			}
 		}
 	} else {
 		campaign, err := service.GetEmailCampaign(ctx, row.CampaignID)
@@ -600,7 +684,7 @@ func (h *handler) processEmailDelivery(ctx context.Context, row model.EmailDeliv
 		if campaign.Status == "cancelled" {
 			return finish("cancelled", "campaign_cancelled")
 		}
-		match, err := h.emailAudienceMatches(ctx, u, row.Audience, time.Now().UTC())
+		match, err := h.emailAudienceMatches(ctx, u, row.Audience, now)
 		if err != nil {
 			return finish("retry", "audience_lookup_unavailable")
 		}
@@ -626,11 +710,20 @@ func (h *handler) processEmailDelivery(ctx context.Context, row model.EmailDeliv
 			return finish("retry", "onboarding_order_unavailable")
 		}
 		if !ready {
-			return service.DeferEmailDelivery(ctx, row, time.Now().UTC().Add(24*time.Hour), "waiting_for_previous_step")
+			return service.DeferEmailDelivery(ctx, row, now.Add(24*time.Hour), "waiting_for_previous_step")
 		}
 	}
-	plain, body := renderAnnouncement(row.Subject, row.Body, row.ActionLabel, row.ActionURL, u.Name)
-	msg := EmailMessage{MessageID: row.ID, To: []string{u.Email}, Subject: strings.ReplaceAll(row.Subject, "{{name}}", strings.NewReplacer("\r", " ", "\n", " ").Replace(u.Name)), PlainBody: plain, HTMLBody: body}
+	settings, err := service.GetEmailManagementSettings(ctx)
+	if err != nil {
+		return finish("retry", "sender_settings_unavailable")
+	}
+	recipientName := recipientDisplayName(u)
+	resolvedSubject := applyEmailVariables(row.Subject, recipientName, settings, now)
+	resolvedBody := applyEmailVariables(row.Body, recipientName, settings, now)
+	resolvedLabel := applyEmailVariables(row.ActionLabel, recipientName, settings, now)
+	plain, body := renderAnnouncement(resolvedSubject, resolvedBody, resolvedLabel, row.ActionURL, recipientName)
+	cleanSubject := strings.NewReplacer("\r", " ", "\n", " ").Replace(resolvedSubject)
+	msg := EmailMessage{MessageID: row.ID, To: []string{u.Email}, Subject: cleanSubject, PlainBody: plain, HTMLBody: body}
 	if row.Category != "" {
 		p, err := service.GetEmailPreferences(ctx, u.ID)
 		if err != nil {
@@ -639,30 +732,19 @@ func (h *handler) processEmailDelivery(ctx context.Context, row model.EmailDeliv
 		if !service.EmailCategoryAllowed(p, row.Category) {
 			return finish("suppressed", "consent_revoked")
 		}
-		available, err := service.EmailFrequencyAvailable(ctx, u.ID, p.Frequency, time.Now().UTC())
-		if err != nil {
-			return finish("retry", "frequency_lookup_unavailable")
-		}
-		if !available {
-			if row.StepID != "" {
-				now := time.Now().UTC()
-				due := now.Add(7 * 24 * time.Hour)
-				if p.Frequency == "monthly" {
-					due = time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
-				}
-				return service.DeferEmailDelivery(ctx, row, due, "deferred_by_frequency")
+		if row.StepID == "" {
+			available, err := service.EmailFrequencyAvailable(ctx, u.ID, p.Frequency, now)
+			if err != nil {
+				return finish("retry", "frequency_lookup_unavailable")
 			}
-			return finish("suppressed", "frequency_cap")
-		}
-		if row.StepID != "" {
+			if !available {
+				return finish("suppressed", "frequency_cap")
+			}
+		} else {
 			row.DeliveryMode = p.Frequency
 		}
 		msg.Marketing = &MarketingRecipient{UserID: u.ID, ExpectedEmail: row.Email, Category: row.Category, Important: row.DeliveryMode == "important", MonthlyDigest: row.DeliveryMode == "monthly"}
 	} else {
-		settings, err := service.GetEmailManagementSettings(ctx)
-		if err != nil {
-			return finish("retry", "sender_settings_unavailable")
-		}
 		if _, err = service.ValidateEmailManagementSettings(settings); err != nil {
 			return finish("failed", "sender_settings_required")
 		}
@@ -671,7 +753,7 @@ func (h *handler) processEmailDelivery(ctx context.Context, row model.EmailDeliv
 			return finish("retry", "preference_link_unavailable")
 		}
 		link := settings.ConsoleURL + "/email/preferences?key=" + token
-		identity := settings.CompanyName + " · " + settings.PostalAddress + " · " + settings.ContactEmail
+		identity := service.FormatEmailIdentity(settings)
 		msg.PlainBody += "\n\n管理邮件偏好：" + link + "\n" + identity
 		msg.HTMLBody += "<footer><a href=\"" + html.EscapeString(link) + "\">管理邮件偏好</a><p>" + html.EscapeString(identity) + "</p></footer>"
 	}

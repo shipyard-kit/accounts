@@ -123,6 +123,7 @@ func (s *memoryStore) UpsertBillingPlan(ctx context.Context, plan *BillingPlan) 
 				if strings.EqualFold(stored.PlanID, BillingPlanWhitelistFree) && quota.SuspendState != "suspended" && wasExhaustedPaused && remaining > 0 {
 					quota.ProxyAccessState = "active"
 				}
+				quota.keepOperatorProxyPause()
 				quota.UpdatedAt = now
 			}
 		}

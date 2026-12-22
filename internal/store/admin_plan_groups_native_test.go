@@ -78,9 +78,16 @@ func TestAdminPlanGroupsNativeSchema(t *testing.T) {
 		t.Fatalf("quota=%+v err=%v", quota, err)
 	}
 
-	// Exercise the reset using native UUID keys and audit JSON without adding schema.
+	// Exhaust the quota as billing does, then exercise reset with native UUID keys.
+	exhausted := *quota
+	exhausted.RemainingIncludedQuota = 0
+	exhausted.ProxyAccessState = "paused"
+	exhausted.QuotaExhaustedPause = true
+	if err = st.UpsertAccountQuotaState(ctx, &exhausted); err != nil {
+		t.Fatal(err)
+	}
 	reset, err := st.ResetMonthlyUsage(ctx, id, id, user.Email, "native reset regression", time.Now().UTC())
-	if err != nil || reset.RemainingIncludedQuota != 20*gib {
+	if err != nil || reset.RemainingIncludedQuota != 20*gib || reset.ProxyAccessState != "active" {
 		t.Fatalf("native reset=%+v err=%v", reset, err)
 	}
 	var auditCount int

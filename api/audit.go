@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
+
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -65,10 +69,34 @@ func requireReason(c *gin.Context, reason string) (string, bool) {
 	}
 	if len(trimmed) > auditReasonMaxLen {
 		respondError(c, http.StatusBadRequest, "reason_too_long",
-			"reason must be at most 500 characters")
+			"reason must be at most 500 UTF-8 bytes")
 		return "", false
 	}
 	return trimmed, true
+}
+
+// Older callers omit reason. Keep their writes compatible and distinguish
+// the resulting audit record from a reason supplied by the operator.
+func operationReason(c *gin.Context, reason *string) (string, bool) {
+	if reason == nil {
+		return "reason omitted by caller", true
+	}
+	if !utf8.ValidString(*reason) || strings.ContainsFunc(*reason, unicode.IsControl) {
+		respondError(c, http.StatusBadRequest, "invalid_reason", "operation reason contains invalid characters")
+		return "", false
+	}
+	return requireReason(c, *reason)
+}
+
+func readAccessOperationReason(c *gin.Context) (string, bool) {
+	var req struct {
+		Reason *string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+		respondError(c, http.StatusBadRequest, "invalid_request", "invalid request payload")
+		return "", false
+	}
+	return operationReason(c, req.Reason)
 }
 
 // adminListAuditLogs serves the audit trail. Read-only, so it takes the read

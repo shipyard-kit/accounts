@@ -517,6 +517,10 @@ func (s *memoryStore) UpsertAccountQuotaState(ctx context.Context, state *Accoun
 	if copy.EffectiveAt.IsZero() {
 		copy.EffectiveAt = copy.UpdatedAt
 	}
+	if current := s.accountQuotaStates[strings.TrimSpace(copy.AccountUUID)]; current != nil {
+		copy.OperatorPaused = current.OperatorPaused
+	}
+	copy.keepOperatorProxyPause()
 	s.accountQuotaStates[strings.TrimSpace(copy.AccountUUID)] = copy
 	return nil
 }
@@ -550,12 +554,16 @@ func (s *memoryStore) ListSuspendedAccountUUIDs(ctx context.Context) (map[string
 
 func (s *memoryStore) ListProxyBlockedAccountUUIDs(ctx context.Context) (map[string]bool, error) {
 	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	blocked := make(map[string]bool)
+	now := time.Now().UTC()
 	for accountUUID, record := range s.accountQuotaStates {
-		if record != nil && (record.SuspendState == "suspended" || record.ProxyAccessState == "paused") {
+		if record != nil && record.QuotaExhaustedPause {
+			s.expireMonthlyUsageResetLocked(accountUUID, now)
+		}
+		if record != nil && (record.SuspendState == "suspended" || record.ProxyPaused()) {
 			blocked[accountUUID] = true
 		}
 	}

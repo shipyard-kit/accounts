@@ -129,7 +129,7 @@ func TestPublicEmailUnionBusinessPaths(t *testing.T) {
 		got = append(got, c.Email)
 	}
 	sort.Strings(got)
-	if strings.Join(got, ",") != "alice@example.invalid,bob@example.invalid,plus@example.invalid,pro@example.invalid" {
+	if strings.Join(got, ",") != "alice@example.invalid,bob@example.invalid,dedicated@example.invalid,plus@example.invalid,pro@example.invalid" {
 		t.Fatalf("union or mandatory gate wrong: %v", got)
 	}
 	if before.Scope == nil || before.Scope.EmailPolicy != agentproto.PublicEmailUnionPolicy {

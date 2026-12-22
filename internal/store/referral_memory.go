@@ -47,9 +47,13 @@ func (s *memoryStore) GetReferralCode(ctx context.Context, code string) (*Referr
 
 func (s *memoryStore) CreateReferralAttribution(ctx context.Context, code, inviteeUUID string, createdAt time.Time) error {
 	_ = ctx
-	code, inviteeUUID = strings.ToUpper(strings.TrimSpace(code)), strings.TrimSpace(inviteeUUID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createReferralAttributionLocked(code, inviteeUUID, createdAt)
+}
+
+func (s *memoryStore) createReferralAttributionLocked(code, inviteeUUID string, createdAt time.Time) error {
+	code, inviteeUUID = strings.ToUpper(strings.TrimSpace(code)), strings.TrimSpace(inviteeUUID)
 	referrerUUID := s.referralCodesByValue[code]
 	if referrerUUID == "" || s.byID[inviteeUUID] == nil {
 		return ErrReferralNotFound

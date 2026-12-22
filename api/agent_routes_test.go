@@ -41,8 +41,7 @@ func TestUserNodeDiscoverySharedAndDedicatedMatrix(t *testing.T) {
 		{"registered free", "", networkAccess{Mode: "personal", Allowed: true}, []string{"free.example", "shared.example"}},
 		{"free", store.MonthlyFreeQuotaLimitGroup, networkAccess{Mode: "personal", Allowed: true}, []string{"free.example", "shared.example"}},
 		{"plus", store.MonthlyPlusQuotaLimitGroup, networkAccess{Mode: "personal", Allowed: true}, []string{"free.example", "plus.example", "shared.example"}},
-		{"team a", "", networkAccess{Mode: "dedicated", TeamID: "a", Allowed: true}, []string{"team-a.example"}},
-		{"team b", "", networkAccess{Mode: "dedicated", TeamID: "b", Allowed: true}, []string{"team-b.example"}},
+		{"retired dedicated falls back to personal public scope", "", networkAccess{Mode: "dedicated", TeamID: "a", Allowed: true}, []string{"free.example", "shared.example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pools := regionalPoolsForUser(reader, tc.access, &store.User{Groups: []string{tc.group}}, "", now)
@@ -65,7 +64,7 @@ func TestPoolXHTTPPathUsesEntitlementRoute(t *testing.T) {
 		{class: agentResourceFree, want: "/split"},
 		{class: agentResourcePlus, want: "/split"},
 		{class: agentResourcePro, want: "/split"},
-		{class: agentResourceTeam, want: "/split"},
+		{class: agentResourceCustom, want: "/split"},
 	} {
 		if got := poolXHTTPPath("/split", tc.class); got != tc.want {
 			t.Fatalf("poolXHTTPPath(%q) = %q, want %q", tc.class, got, tc.want)

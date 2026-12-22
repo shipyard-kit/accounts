@@ -994,6 +994,9 @@ func (h *handler) stripeCheckout(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !requireVerifiedEmailForBilling(c, user) {
+		return
+	}
 	if h.isReadOnlyAccount(user) {
 		respondError(c, http.StatusForbidden, "read_only_account", "demo account is read-only")
 		return
@@ -1074,6 +1077,9 @@ func (h *handler) stripeCheckout(c *gin.Context) {
 func (h *handler) stripePortal(c *gin.Context) {
 	user, ok := h.requireAuthenticatedUser(c)
 	if !ok {
+		return
+	}
+	if !requireVerifiedEmailForBilling(c, user) {
 		return
 	}
 	if h.isReadOnlyAccount(user) {
@@ -1516,36 +1522,41 @@ func (h *handler) handleStripeEventWithClient(ctx context.Context, client *strip
 			}
 			return err
 		}
-		previous, previousErr := h.store.GetAccountBillingProfile(ctx, userID)
-		if previousErr != nil && !errors.Is(previousErr, store.ErrUserNotFound) {
-			return previousErr
-		}
-		upgraded := previous != nil && (plan.IncludedQuotaBytes > previous.IncludedQuotaBytes || plan.HighSpeedQuotaBytes > previous.HighSpeedQuotaBytes)
-		periodStart, periodEnd := subscriptionQuotaPeriod(plan, sub, time.Now())
-		activation := previous != nil && isBaselineNonPaidRule(previous.PricingRuleVersion) && invoice.BillingReason == "subscription_create"
-		if activation {
-			if err := h.store.ActivateSubscriptionDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
-				return err
+		if err := h.projectStripe(ctx, userID, func(ctx context.Context) error {
+			previous, previousErr := h.store.GetAccountBillingProfile(ctx, userID)
+			if previousErr != nil && !errors.Is(previousErr, store.ErrUserNotFound) {
+				return previousErr
 			}
-		} else if upgraded {
-			if err := h.applyPlanUpgradeDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
-				return err
-			}
-		}
-		if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
-			return err
-		}
-		if !upgraded && !activation {
-			if err := h.resetQuotaForPlanOnce(ctx, userID, plan, periodStart, periodEnd); err != nil {
-				return err
-			}
-			if previous != nil && plan.HighSpeedQuotaBytes < previous.HighSpeedQuotaBytes {
-				if err := h.clampDowngradedHighSpeedQuota(ctx, userID, plan); err != nil {
+			upgraded := previous != nil && (plan.IncludedQuotaBytes > previous.IncludedQuotaBytes || plan.HighSpeedQuotaBytes > previous.HighSpeedQuotaBytes)
+			periodStart, periodEnd := subscriptionQuotaPeriod(plan, sub, time.Now())
+			activation := previous != nil && isBaselineNonPaidRule(previous.PricingRuleVersion) && invoice.BillingReason == "subscription_create"
+			if activation {
+				if err := h.store.ActivateSubscriptionDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
+					return err
+				}
+			} else if upgraded {
+				if err := h.applyPlanUpgradeDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
 					return err
 				}
 			}
-		}
-		if err := h.restoreQuotaGroupForPlan(ctx, userID, plan); err != nil {
+			if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
+				return err
+			}
+			if !upgraded && !activation {
+				if err := h.resetQuotaForPlanOnce(ctx, userID, plan, periodStart, periodEnd); err != nil {
+					return err
+				}
+				if previous != nil && plan.HighSpeedQuotaBytes < previous.HighSpeedQuotaBytes {
+					if err := h.clampDowngradedHighSpeedQuota(ctx, userID, plan); err != nil {
+						return err
+					}
+				}
+			}
+			if err := h.restoreQuotaGroupForPlan(ctx, userID, plan); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 		// The referral ledger performs extra Stripe history verification and can
@@ -1565,6 +1576,7 @@ func (h *handler) handleStripeEventWithClient(ctx context.Context, client *strip
 			Type: "invoice_paid", UserID: userID,
 			PlanID: plan.PlanID, PriceID: subscriptionPriceID(sub), ExternalID: sub.ID,
 		})
+		h.invalidateAgentUsersCache()
 		return nil
 	default:
 		return nil
@@ -2139,50 +2151,55 @@ func (h *handler) syncSubscriptionEntitlementsWithClient(ctx context.Context, cl
 		}
 		return err
 	}
-	previous, previousErr := h.store.GetAccountBillingProfile(ctx, userID)
-	if previousErr != nil && !errors.Is(previousErr, store.ErrUserNotFound) {
-		return previousErr
-	}
-	upgraded := previous != nil && (plan.IncludedQuotaBytes > previous.IncludedQuotaBytes || plan.HighSpeedQuotaBytes > previous.HighSpeedQuotaBytes)
-	if freshActivation && previous != nil && isBaselineNonPaidRule(previous.PricingRuleVersion) {
-		periodStart, periodEnd := subscriptionQuotaPeriod(plan, source, time.Now())
-		if err := h.store.ActivateSubscriptionDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
-			return err
+	if err := h.projectStripe(ctx, userID, func(ctx context.Context) error {
+		previous, previousErr := h.store.GetAccountBillingProfile(ctx, userID)
+		if previousErr != nil && !errors.Is(previousErr, store.ErrUserNotFound) {
+			return previousErr
 		}
-		if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
-			return err
-		}
-	} else if created {
-		if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
-			return err
-		}
-		periodStart, periodEnd := subscriptionQuotaPeriod(plan, source, time.Now())
-		if err := h.resetQuotaForPlanOnce(ctx, userID, plan, periodStart, periodEnd); err != nil {
-			return err
-		}
-	} else if upgraded {
-		periodStart, periodEnd := subscriptionQuotaPeriod(plan, source, time.Now())
-		if err := h.applyPlanUpgradeDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
-			return err
-		}
-		if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
-			return err
-		}
-	} else {
-		if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
-			return err
-		}
-		if previous != nil && plan.HighSpeedQuotaBytes < previous.HighSpeedQuotaBytes {
-			if err := h.clampDowngradedHighSpeedQuota(ctx, userID, plan); err != nil {
+		upgraded := previous != nil && (plan.IncludedQuotaBytes > previous.IncludedQuotaBytes || plan.HighSpeedQuotaBytes > previous.HighSpeedQuotaBytes)
+		if freshActivation && previous != nil && isBaselineNonPaidRule(previous.PricingRuleVersion) {
+			periodStart, periodEnd := subscriptionQuotaPeriod(plan, source, time.Now())
+			if err := h.store.ActivateSubscriptionDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
 				return err
 			}
+			if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
+				return err
+			}
+		} else if created {
+			if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
+				return err
+			}
+			periodStart, periodEnd := subscriptionQuotaPeriod(plan, source, time.Now())
+			if err := h.resetQuotaForPlanOnce(ctx, userID, plan, periodStart, periodEnd); err != nil {
+				return err
+			}
+		} else if upgraded {
+			periodStart, periodEnd := subscriptionQuotaPeriod(plan, source, time.Now())
+			if err := h.applyPlanUpgradeDualQuota(ctx, userID, previous.IncludedQuotaBytes, plan.IncludedQuotaBytes, previous.HighSpeedQuotaBytes, plan.HighSpeedQuotaBytes, periodStart, periodEnd); err != nil {
+				return err
+			}
+			if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
+				return err
+			}
+		} else {
+			if err := h.applyPlanEntitlements(ctx, userID, plan); err != nil {
+				return err
+			}
+			if previous != nil && plan.HighSpeedQuotaBytes < previous.HighSpeedQuotaBytes {
+				if err := h.clampDowngradedHighSpeedQuota(ctx, userID, plan); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	if err := h.restoreQuotaGroupForPlan(ctx, userID, plan); err != nil {
+		if err := h.restoreQuotaGroupForPlan(ctx, userID, plan); err != nil {
+			return err
+		}
+		if !strings.EqualFold(strings.TrimSpace(plan.Kind), "trial") {
+			return h.supersedeActiveTrials(ctx, userID)
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	if !strings.EqualFold(strings.TrimSpace(plan.Kind), "trial") {
-		h.supersedeActiveTrials(ctx, userID)
 	}
 	eventType := "subscription_updated"
 	if created {
@@ -2192,6 +2209,7 @@ func (h *handler) syncSubscriptionEntitlementsWithClient(ctx context.Context, cl
 		Type: eventType, UserID: userID,
 		PlanID: plan.PlanID, PriceID: subscriptionPriceID(source), ExternalID: source.ID,
 	})
+	h.invalidateAgentUsersCache()
 	return nil
 }
 

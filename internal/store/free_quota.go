@@ -13,32 +13,29 @@ import (
 // If the account was paused due to quota exhaustion in the prior period and the
 // new period leaves positive remaining quota, proxy_access_state is restored to 'active'.
 func (s *postgresStore) ResetFreeQuotaPeriod(ctx context.Context, id string, start, end, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return s.withProjectionTx(ctx, func(tx *sql.Tx) error {
+		var err error
 
-	var configuredQuota int64
-	err = tx.QueryRowContext(ctx, `SELECT included_quota_bytes FROM public.billing_plans WHERE plan_id = $1 AND active`, BillingPlanWhitelistFree).Scan(&configuredQuota)
-	if errors.Is(err, sql.ErrNoRows) {
-		configuredQuota = 0
-	} else if err != nil {
-		return err
-	}
+		var configuredQuota int64
+		err = tx.QueryRowContext(ctx, `SELECT included_quota_bytes FROM public.billing_plans WHERE plan_id = $1 AND active`, BillingPlanWhitelistFree).Scan(&configuredQuota)
+		if errors.Is(err, sql.ErrNoRows) {
+			configuredQuota = 0
+		} else if err != nil {
+			return err
+		}
 
-	if configuredQuota > 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE public.account_billing_profiles p
+		if configuredQuota > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE public.account_billing_profiles p
 SET included_quota_bytes = $2, updated_at = $3
 FROM public.users u
 WHERE p.account_uuid = $1 AND u.uuid = p.account_uuid
 AND u.groups ? $4 AND p.pricing_rule_version = $5
 AND p.included_quota_bytes <> $2`, id, configuredQuota, now.UTC(), WhitelistFreeQuotaGroup, "plan:"+BillingPlanWhitelistFree); err != nil {
-			return err
+				return err
+			}
 		}
-	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE public.account_quota_states q
+		if _, err := tx.ExecContext(ctx, `UPDATE public.account_quota_states q
 SET remaining_included_quota = GREATEST(0, p.included_quota_bytes - COALESCE((SELECT SUM(GREATEST(total_bytes, 0)) FROM public.traffic_minute_buckets b WHERE b.account_uuid = q.account_uuid AND b.bucket_start >= $2 AND b.bucket_start < $3), 0)),
     proxy_access_state = CASE
         WHEN q.remaining_included_quota <= 0 AND q.proxy_access_state = 'paused'
@@ -51,9 +48,10 @@ FROM public.account_billing_profiles p, public.users u
 WHERE q.account_uuid = $1 AND p.account_uuid = q.account_uuid AND u.uuid = q.account_uuid
 AND u.groups ? $5 AND p.pricing_rule_version = $6
 AND (q.period_end IS NULL OR (q.period_end <= $4 AND q.period_end <= $2))`, id, start.UTC(), end.UTC(), now.UTC(), WhitelistFreeQuotaGroup, "plan:"+BillingPlanWhitelistFree); err != nil {
-		return err
-	}
-	return tx.Commit()
+			return err
+		}
+		return nil
+	})
 }
 
 func (s *memoryStore) ResetFreeQuotaPeriod(ctx context.Context, id string, start, end, now time.Time) error {
@@ -84,6 +82,7 @@ func (s *memoryStore) ResetFreeQuotaPeriod(ctx context.Context, id string, start
 	} else if q.ProxyAccessState == "" {
 		q.ProxyAccessState = "active"
 	}
+	q.keepOperatorProxyPause()
 	q.PeriodStart = &start
 	q.PeriodEnd = &end
 	q.EffectiveAt = now

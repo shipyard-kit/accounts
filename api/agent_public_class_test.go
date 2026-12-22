@@ -30,7 +30,7 @@ func TestManagedAgentPublicClassReconcilesStaleRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"free", "plus", "pro", "free-blocked", "plus-blocked", "pro-blocked", "member", "admin", "team-blocked", "other", "registered", "sandbox-blocked"} {
+	for _, name := range []string{"free", "plus", "pro", "free-blocked", "plus-blocked", "pro-blocked", "registered", "sandbox-blocked"} {
 		group := store.MonthlyFreeQuotaLimitGroup
 		if strings.HasPrefix(name, "plus") || strings.HasPrefix(name, "pro") {
 			group = store.MonthlyPlusQuotaLimitGroup
@@ -173,7 +173,7 @@ func TestManagedAgentPublicClassReconcilesStaleRegistration(t *testing.T) {
 			status                 int
 		}{
 			{"restricted-secret", "restricted", "free", "true", 403},
-			{"team-secret", "team-agent", "team", "true", 200},
+			{"team-secret", "team-agent", "team", "true", 403},
 			{"deployment-secret", "custom-free-node", "custom", "yes", 400},
 		} {
 			req := request(tc.token, tc.id, tc.class, "", "/users")
@@ -272,19 +272,9 @@ func TestManagedAgentPublicClassReconcilesStaleRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var teamPayload agentproto.ClientListResponse
-	err = json.NewDecoder(resp.Body).Decode(&teamPayload)
 	resp.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := []string{}
-	for _, c := range teamPayload.Clients {
-		names = append(names, c.Email)
-	}
-	sort.Strings(names)
-	if !reflect.DeepEqual(names, []string{"admin@example.invalid", "member@example.invalid"}) {
-		t.Fatalf("team clients=%v", names)
+	if resp.StatusCode != 400 && resp.StatusCode != 403 {
+		t.Fatalf("retired team agent got %d", resp.StatusCode)
 	}
 	for _, tc := range []struct{ token, id, class, team string }{
 		{"deployment-secret", "team-agent", "shared", ""},
@@ -292,7 +282,6 @@ func TestManagedAgentPublicClassReconcilesStaleRegistration(t *testing.T) {
 		{"restricted-secret", "restricted", "plus", ""},
 		{"restricted-secret", "node-with-arbitrary-pool", "shared", ""},
 		{"team-secret", "team-agent", "shared", ""},
-		{"team-secret", "team-agent", "team", "other"},
 	} {
 		for _, path := range []string{"/users", "/users/events", "/status"} {
 			resp, err := client.Do(request(tc.token, tc.id, tc.class, tc.team, path))

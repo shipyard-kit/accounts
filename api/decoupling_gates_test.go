@@ -82,6 +82,9 @@ func TestDisableLegacyMarketingEmailRoutesPreservesAuthMail(t *testing.T) {
 		{http.MethodPost, "/api/auth/email-unsubscribe"},
 		{http.MethodGet, "/api/auth/admin/email-campaigns"},
 		{http.MethodGet, "/api/auth/admin/email-onboarding"},
+		{http.MethodPost, "/api/auth/admin/email-onboarding/hello/test-send"},
+		{http.MethodPost, "/api/auth/admin/email-onboarding-batch/preview"},
+		{http.MethodPost, "/api/auth/admin/email-onboarding-batch/send"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}"))
 		w := httptest.NewRecorder()

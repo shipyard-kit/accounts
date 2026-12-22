@@ -31,21 +31,16 @@ func TestPublicTierAndTeamPermissionMatrix(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name, pkg, group, team string
-		want                   []string
+		name, pkg, group string
+		want             []string
 	}{
-		{"free", "free", store.MonthlyFreeQuotaLimitGroup, "", []string{"free.example", "shared.example"}},
-		{"plus", "plus", store.MonthlyPlusQuotaLimitGroup, "", []string{"free.example", "plus.example", "shared.example"}},
-		{"pro", "pro", store.MonthlyPlusQuotaLimitGroup, "", []string{"free.example", "plus.example", "pro.example", "shared.example"}},
-		{"team alpha", "pro", store.MonthlyPlusQuotaLimitGroup, "alpha", []string{"alpha.example"}},
-		{"team beta", "pro", store.MonthlyPlusQuotaLimitGroup, "beta", []string{"beta.example"}},
+		{"free", "free", store.MonthlyFreeQuotaLimitGroup, []string{"free.example", "shared.example"}},
+		{"plus", "plus", store.MonthlyPlusQuotaLimitGroup, []string{"free.example", "plus.example", "shared.example"}},
+		{"pro", "pro", store.MonthlyPlusQuotaLimitGroup, []string{"free.example", "plus.example", "pro.example", "shared.example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := &store.User{Groups: []string{tc.group}}
 			access := networkAccess{Mode: "personal", Allowed: true}
-			if tc.team != "" {
-				access.Mode, access.TeamID = "dedicated", tc.team
-			}
 			pools := regionalPoolsForUser(reader, access, u, tc.pkg, now)
 			got := []string{}
 			for _, p := range pools {
@@ -138,53 +133,14 @@ func TestOnlyExplicitRootRoleCanInspectCrossTeamInventory(t *testing.T) {
 	}
 }
 
-func TestTeamManagementListsRespectAssignedOwnership(t *testing.T) {
+func TestTeamManagementEndpointsRetired(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	st := store.NewMemoryStore()
-	teams := st.(store.NetworkTeamStore)
-	enrollments := st.(store.TeamAgentEnrollmentStore)
-	statuses := stubAgentStatusReader{}
-	for _, id := range []string{"alpha", "beta", "expired"} {
-		until := now.Add(time.Hour)
-		if id == "expired" {
-			until = now.Add(-time.Minute)
-		}
-		if err := teams.PutNetworkTeam(ctx, store.NetworkTeam{ID: id, Name: id, MemberLimit: 10, Active: true, ValidFrom: now.Add(-time.Hour), ValidUntil: until}, &store.AuditLog{}); err != nil {
-			t.Fatal(err)
-		}
-		e, err := enrollments.RegisterTeamAgent(ctx, id, "beta")
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.Status, e.AssignedTeamID = "approved", id
-		if err := enrollments.DecideTeamAgent(ctx, e, e.UpdatedAt, &store.AuditLog{}); err != nil {
-			t.Fatal(err)
-		}
-		rows, err := enrollments.ListTeamAgents(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, current := range rows {
-			if current.AgentID == id {
-				e = current
-			}
-		}
-		syncedAt := e.UpdatedAt.Add(time.Millisecond)
-		statuses.statuses = append(statuses.statuses, agentserver.StatusSnapshot{
-			Agent: agentserver.Identity{ID: id, Groups: []string{"team:" + id}}, UpdatedAt: now,
-			Report: agentproto.StatusReport{Healthy: true, SyncRevision: enrollmentRevision(e) + "-fixture", Xray: agentproto.XrayStatus{Running: true, LastSync: &syncedAt}},
-		})
-	}
-	// A suggestion must never be treated as approved ownership.
-	if _, err := enrollments.RegisterTeamAgent(ctx, "pending", "alpha"); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ name, role, team string }{
-		{"root", store.RoleRoot, ""}, {"admin", store.RoleAdmin, ""},
-		{"admin-alpha", store.RoleAdmin, "alpha"}, {"operator-beta", store.RoleOperator, "beta"},
-		{"admin-expired", store.RoleAdmin, "expired"}, {"member-alpha", store.RoleUser, "alpha"},
+	for _, tc := range []struct{ name, role string }{
+		{"root", store.RoleRoot},
+		{"member", store.RoleUser},
 	} {
 		u := &store.User{Name: tc.name, Email: tc.name + "@example.test", Role: tc.role, Active: true, EmailVerified: true}
 		if err := st.CreateUser(ctx, u); err != nil {
@@ -193,72 +149,23 @@ func TestTeamManagementListsRespectAssignedOwnership(t *testing.T) {
 		if err := st.CreateSession(ctx, tc.name, u.ID, now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if tc.team != "" {
-			if err := teams.PutNetworkMembership(ctx, store.NetworkMembership{UserID: u.ID, DedicatedOnly: true}, &store.AuditLog{}); err != nil {
-				t.Fatal(err)
-			}
-			if err := teams.PutNetworkMembership(ctx, store.NetworkMembership{UserID: u.ID, TeamID: tc.team, DedicatedOnly: true}, &store.AuditLog{}); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	router := gin.New()
-	RegisterRoutes(router, WithStore(st), WithAgentStatusReader(statuses))
-	for _, endpoint := range []string{"team-enrollments", "status"} {
-		path := "/api/auth/admin/agents/team-enrollments"
-		if endpoint == "status" {
-			path = "/api/admin/agents/status"
-		}
-		for _, tc := range []struct {
-			actor string
-			want  []string
-		}{
-			{"root", []string{"alpha", "beta", "expired", "pending"}},
-			{"admin", []string{}}, {"admin-alpha", []string{"alpha"}},
-			{"operator-beta", []string{"beta"}}, {"admin-expired", []string{}},
-		} {
-			t.Run(endpoint+"/"+tc.actor, func(t *testing.T) {
-				req := httptest.NewRequest("GET", path, nil)
-				req.Header.Set("Authorization", "Bearer "+tc.actor)
-				rr := httptest.NewRecorder()
-				router.ServeHTTP(rr, req)
-				if rr.Code != 200 {
-					t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-				}
-				var out struct {
-					Agents []struct{ ID, AgentID, SuggestedTeamID string }
-				}
-				if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
-					t.Fatal(err)
-				}
-				got := []string{}
-				for _, agent := range out.Agents {
-					if tc.actor != "root" && agent.SuggestedTeamID != "" {
-						t.Fatal("untrusted team suggestion leaked into scoped response")
-					}
-					if endpoint == "status" {
-						got = append(got, agent.ID)
-					} else {
-						got = append(got, agent.AgentID)
-					}
-				}
-				sort.Strings(got)
-				want := tc.want
-				if endpoint == "status" && tc.actor == "root" {
-					want = []string{"alpha", "beta", "expired"}
-				}
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("saw=%v want=%v", got, want)
-				}
-			})
-		}
-		// Team membership alone does not grant access to administrative endpoints.
-		req := httptest.NewRequest("GET", path, nil)
-		req.Header.Set("Authorization", "Bearer member-alpha")
-		rr := httptest.NewRecorder()
-		router.ServeHTTP(rr, req)
-		if rr.Code != 403 {
-			t.Fatalf("member admin endpoint status=%d", rr.Code)
-		}
+	RegisterRoutes(router, WithStore(st))
+
+	req := httptest.NewRequest("GET", "/api/auth/admin/agents/team-enrollments", nil)
+	req.Header.Set("Authorization", "Bearer root")
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	if rr.Code != 410 {
+		t.Fatalf("root team-enrollments=%d %s, want 410", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest("GET", "/api/auth/admin/agents/team-enrollments", nil)
+	req.Header.Set("Authorization", "Bearer member")
+	rr = httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	if rr.Code != 403 {
+		t.Fatalf("member team-enrollments=%d, want 403", rr.Code)
 	}
 }

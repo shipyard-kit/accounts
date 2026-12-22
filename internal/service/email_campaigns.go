@@ -179,6 +179,200 @@ func ListEmailDeliveries(ctx context.Context, campaignID string) ([]model.EmailD
 	err := q.Order("created_at DESC, id DESC").Limit(100).Find(&rows).Error
 	return rows, err
 }
+
+// DefaultOnboardingSteps returns the built-in bilingual onboarding step presets.
+func DefaultOnboardingSteps(now time.Time) []model.EmailOnboardingStep {
+	return []model.EmailOnboardingStep{
+		{
+			ID:      "hello",
+			Version: 1,
+			Enabled: true,
+			Subject: "欢迎加入 XConnect，你的账户已就绪",
+			Body: `你好 {{name}}，
+
+欢迎加入 XWorkmate · XConnect！你的账户已经就绪，三步即可开始：
+
+1. 登录账户：https://xconnect.svc.plus/login
+2. 下载客户端：
+   - Android（Google Play 公测）：https://play.google.com/apps/testing/plus.svc.xconnect
+   - iOS / macOS（TestFlight 公测）：https://testflight.apple.com/join/5gPuRsBr
+   - Windows（Microsoft Store）：https://apps.microsoft.com/detail/9mx4zclgfk5h
+3. 在客户端中登录同一账户，选择可用入口并连接。
+
+更喜欢自己掌控线路？我们推荐「自建优先」：一台 VPS、只开放 TCP 443，一条命令即可部署通用 / 低延迟 / 加密三条线路，接下来的邮件会附上完整步骤。
+
+需要帮助：
+- Slack 社区：{{slack_url}}
+- 支持邮箱：support@xworktech.com
+
+XWorkmate 团队`,
+			ActionLabel: "打开控制台",
+			ActionURL:   "https://xconnect.svc.plus/panel",
+			SubjectEn:   "Welcome to XConnect — your account is ready",
+			BodyEn: `Hi {{name}},
+
+Welcome to XWorkmate · XConnect! Your account is ready. Get started in three steps:
+
+1. Sign in: https://xconnect.svc.plus/login
+2. Download the app:
+   - Android (Google Play beta): https://play.google.com/apps/testing/plus.svc.xconnect
+   - iOS / macOS (TestFlight beta): https://testflight.apple.com/join/5gPuRsBr
+   - Windows (Microsoft Store): https://apps.microsoft.com/detail/9mx4zclgfk5h
+3. Sign in to the app with the same account, pick an available entry and connect.
+
+Prefer to run your own line? We recommend self-hosting first: one VPS, only TCP 443 open, and a single command deploys three lines (General / Low-latency / Encrypted). Our next email walks you through it.
+
+Need help?
+- Slack community: {{slack_url}}
+- Support: support@xworktech.com
+
+The XWorkmate team`,
+			ActionLabelEn:       "Open console",
+			DelayHours:          0,
+			MaxAgeHours:         24,
+			SkipPaidSubscribers: false,
+			ActivatedAt:         now,
+		},
+		{
+			ID:      "first_steps",
+			Version: 1,
+			Enabled: true,
+			Subject: "上手与排查：XConnect 客户端核心用法与 3 步自检",
+			Body: `{{name}}，你好：
+
+用 ChatGPT、Gemini、Claude 做开发和调研，稳定连接最关键。下面直接用 XConnect 客户端自带功能，2 分钟完成上手与排障：
+
+【一、XConnect 客户端核心上手】
+1. 登录与选线：打开 XConnect，在「连接器」登录本账号同步节点（或点右上角「+」本地导入 / 扫码），返回首页选定节点启动连接（首次需允许系统安全隧道授权）。
+2. 流量方式（设置 → 路由）：默认「智能路由」（国内域名与局域网直连，海外经节点）；如遇部分海外应用未走隧道，可切换「全局代理」，下次连接生效。
+3. 加密 DNS（设置 → DNS）：默认已开启 DoH 与「隧道 DNS 走代理」；如调整设置，断开重连隧道即可生效。
+
+【二、连接异常？App 内 3 步自检】
+1. 网络自诊断（设置 → 诊断 → 开始诊断）：实时查看延迟、丢包与「本设备 → 路由器 → 节点」分段结果（基于本地 TCP 探测，仅保存在本机），自动识别其他 VPN / 游戏加速器冲突。
+2. 冲突检测与一键修复（设置 → 修复）：自动扫描 VPN / DNS 冲突，支持一键「清理 DNS 缓存」与重置隧道。
+3. 同步与额度检查：若节点不可用，先看首页顶部「铃铛」额度/到期提醒，或在「连接器」点「立即同步」；需排查出口环境可用「设置 → 系统设置 → 应用隐私检查」。
+
+【三、常用入口与扩展向导（链接直达）】
+- 全平台客户端下载：https://xconnect.svc.plus/download?product=xconnect
+- 控制台与节点 / 订阅管理：https://xconnect.svc.plus/panel
+- Windows DNS 清理与修复（解决运营商缓存导致海外域名无法解析）：https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/dns-cache-cleanup-and-fix-windows.md
+- CN 环境海外软件安装与全平台 DNS 向导总览（Win / Mac / Linux / 龙芯 / iOS / Android）：https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/README.md
+- 单台 VPS 443 端口一键自建脚本（Fluxgate-443）：https://github.com/shipyard-products/Xray-examples/tree/main/Fluxgate-443
+
+需要帮助：
+- Slack 支持社区：{{slack_url}}
+- 支持邮箱：support@xworktech.com
+
+XConnect 团队`,
+			ActionLabel: "打开控制台与节点",
+			ActionURL:   "https://xconnect.svc.plus/panel",
+			SubjectEn:   "Getting started: XConnect app essentials & 3-step self-check",
+			BodyEn: `Hi {{name}},
+
+When you rely on ChatGPT, Gemini or Claude for development and research, a reliable connection matters most. Use XConnect's built-in tools to get started and troubleshoot in 2 minutes:
+
+[1. XConnect App Essentials]
+1. Sign in & connect: open XConnect, sign in under Connector to sync your nodes (or tap "+" to import a local link / QR code), select a node on Home and start the secure tunnel (approve the OS tunnel prompt on first run).
+2. Traffic routing (Settings -> Routing): defaults to Smart Routing (local network & CN domains direct, global traffic via tunnel). Switch to Global Proxy if an app bypasses the tunnel (applies on next connection).
+3. Encrypted DNS (Settings -> DNS): DoH and Tunnel DNS via Proxy are enabled by default; reconnect the tunnel after any change.
+
+[2. Connection Issues? 3-Step In-App Self-Check]
+1. Network Diagnostics (Settings -> Diagnostics -> Start): view live latency, packet loss and segment breakdown (this device -> router -> node; local TCP probes only, stored on device), and detect conflicts with other VPNs or game boosters.
+2. Conflict Check & One-Tap Repair (Settings -> Repair): scan for VPN/DNS conflicts, flush DNS cache or reset the tunnel.
+3. Sync & Quota Check: check the top bell icon for quota/expiry alerts or tap Sync Now in Connector; use Settings -> System -> App Privacy Check to inspect exit IP and system settings.
+
+[3. Quick Links & Extended Guides]
+- Download XConnect (all platforms): https://xconnect.svc.plus/download?product=xconnect
+- Console, nodes & subscription: https://xconnect.svc.plus/panel
+- Windows DNS cache cleanup & fix: https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/dns-cache-cleanup-and-fix-windows.md
+- CN overseas app install & all-platform DNS guides (Win / Mac / Linux / LoongArch / iOS / Android): https://github.com/ai-workspace-services/knowledge/blob/main/docs/reference/xconnect-guides/README.md
+- Single-VPS port 443 self-hosting script (Fluxgate-443): https://github.com/shipyard-products/Xray-examples/tree/main/Fluxgate-443
+
+Need help?
+- Slack community: {{slack_url}}
+- Support email: support@xworktech.com
+
+The XConnect team`,
+			ActionLabelEn:       "Open console & nodes",
+			DelayHours:          24,
+			MaxAgeHours:         72,
+			SkipPaidSubscribers: true,
+			ActivatedAt:         now,
+		},
+		{
+			ID:      "discover_more",
+			Version: 1,
+			Enabled: true,
+			Subject: "新用户首周专享：Plus 年付 8 折 + 好友推荐奖励",
+			Body: `你好 {{name}}，
+
+感谢这几天对 XConnect 的体验。注册首周内，你可以享受：
+
+一、Plus 年订阅 8 折
+在订阅页选择 Plus 年付即可享受新用户 8 折优惠：
+https://xconnect.svc.plus/panel/subscription
+
+二、好友推荐活动
+1. 打开推荐页获取你的专属邀请链接：https://xconnect.svc.plus/referral
+2. 分享给好友，好友通过链接注册；
+3. 好友完成首单后，你获得订单金额 10% 现金返现；好友首次选择年付，额外获得 +30 天订阅延期。
+（退款、拒付或违规订单不计入奖励，详见推荐页活动规则。）
+
+连接遇到问题？先切换网络或线路模式重试，仍未解决请联系我们：
+- Slack 社区：{{slack_url}}
+- 支持邮箱：support@xworktech.com`,
+			ActionLabel: "查看 Plus 年付优惠",
+			ActionURL:   "https://xconnect.svc.plus/panel/subscription",
+			SubjectEn:   "First-week offer: 20% off Plus annual + referral rewards",
+			BodyEn: `Hi {{name}},
+
+Thanks for trying XConnect. During your first week you can enjoy:
+
+1) 20% off the Plus annual plan
+Choose Plus annual on the subscription page to get the new-user 20% discount:
+https://xconnect.svc.plus/panel/subscription
+
+2) Referral rewards
+1. Open the referral page to get your invite link: https://xconnect.svc.plus/referral
+2. Share it — your friend signs up through the link;
+3. When your friend completes their first order you get 10% cash back; if their first plan is annual, you also get an extra 30 days of subscription.
+(Refunded, charged-back or fraudulent orders are not eligible. See the referral page for full rules.)
+
+Connection issues? Try another network or line mode first. Still stuck? Reach us:
+- Slack community: {{slack_url}}
+- Support: support@xworktech.com`,
+			ActionLabelEn:       "See Plus annual offer",
+			DelayHours:          72,
+			MaxAgeHours:         168,
+			SkipPaidSubscribers: true,
+			ActivatedAt:         now,
+		},
+	}
+}
+func defaultOnboardingSteps(now time.Time) []model.EmailOnboardingStep {
+	return DefaultOnboardingSteps(now)
+}
+func ListOnboardingStepsReadOnly(ctx context.Context) ([]model.EmailOnboardingStep, error) {
+	d := currentDB()
+	if d == nil {
+		return nil, ErrServiceDBNotInitialized
+	}
+	rows := []model.EmailOnboardingStep{}
+	if err := d.WithContext(ctx).Order("delay_hours ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	existing := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		existing[r.ID] = struct{}{}
+	}
+	defaults := defaultOnboardingSteps(time.Now().UTC())
+	for _, def := range defaults {
+		if _, ok := existing[def.ID]; !ok {
+			rows = append(rows, def)
+		}
+	}
+	return rows, nil
+}
 func ListOnboardingSteps(ctx context.Context) ([]model.EmailOnboardingStep, error) {
 	d := currentDB()
 	if d == nil {
@@ -192,12 +386,7 @@ func ListOnboardingSteps(ctx context.Context) ([]model.EmailOnboardingStep, erro
 	for _, r := range rows {
 		existing[r.ID] = struct{}{}
 	}
-	now := time.Now().UTC()
-	defaults := []model.EmailOnboardingStep{
-		{ID: "hello", Version: 1, Enabled: true, Subject: "Hello, welcome to XWorkmate", Body: "Your account is ready. Review account settings, security options and your current plan to get started.", DelayHours: 0, ActivatedAt: now},
-		{ID: "first_steps", Version: 1, Enabled: true, Subject: "Your first steps", Body: "Open the regional entry pool, choose an entry available to your account, and connect in the app.", DelayHours: 24, ActivatedAt: now},
-		{ID: "discover_more", Version: 1, Enabled: true, Subject: "Discover more", Body: "After basic setup, visit integrations to connect the services you use.", DelayHours: 72, ActivatedAt: now},
-	}
+	defaults := defaultOnboardingSteps(time.Now().UTC())
 	inserted := false
 	for i := range defaults {
 		if _, ok := existing[defaults[i].ID]; ok {
@@ -214,14 +403,44 @@ func ListOnboardingSteps(ctx context.Context) ([]model.EmailOnboardingStep, erro
 	err := d.WithContext(ctx).Order("delay_hours ASC, id ASC").Find(&rows).Error
 	return rows, err
 }
-func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor string) error {
+func ValidateOnboardingStep(s model.EmailOnboardingStep) error {
 	if s.ID != "hello" && s.ID != "first_steps" && s.ID != "discover_more" {
 		return errors.New("invalid onboarding step")
 	}
 	if s.DelayHours < 0 || s.DelayHours > 720 || (s.ID == "hello" && s.DelayHours != 0) || (s.ID != "hello" && s.DelayHours < 24) {
 		return errors.New("Hello is immediate; tutorial delay must be 24–720 hours")
 	}
+	if s.MaxAgeHours != 0 && (s.MaxAgeHours <= s.DelayHours || s.MaxAgeHours > 720) {
+		return errors.New("maxAgeHours must be 0 or greater than delayHours and at most 720")
+	}
+	if s.ID == "discover_more" && !s.SkipPaidSubscribers {
+		return errors.New("discover_more must skip paid subscribers")
+	}
 	if err := ValidateEmailContent(s.Subject, s.Body, s.ActionLabel, s.ActionURL); err != nil {
+		return err
+	}
+	hasSubjectEn := strings.TrimSpace(s.SubjectEn) != ""
+	hasBodyEn := strings.TrimSpace(s.BodyEn) != ""
+	if (s.SubjectEn != "" && !hasSubjectEn) || (s.BodyEn != "" && !hasBodyEn) || (hasSubjectEn != hasBodyEn) {
+		return errors.New("subjectEn and bodyEn must either both be empty or both be non-empty")
+	}
+	if len(s.SubjectEn) > 200 || strings.ContainsAny(s.SubjectEn, "\r\n") {
+		return errors.New("English subject must be at most 200 bytes without line breaks")
+	}
+	if len(s.BodyEn) > 12000 {
+		return errors.New("English body must be at most 12000 bytes")
+	}
+	if len(s.ActionLabelEn) > 120 || (s.ActionLabelEn != "" && strings.TrimSpace(s.ActionLabelEn) == "") {
+		return errors.New("English action label must be at most 120 bytes")
+	}
+	if s.ActionLabelEn != "" && s.ActionURL == "" {
+		return errors.New("actionLabelEn requires actionUrl")
+	}
+	return nil
+}
+
+func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor string) error {
+	if err := ValidateOnboardingStep(s); err != nil {
 		return err
 	}
 	d := currentDB()
@@ -258,7 +477,23 @@ func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor 
 			}
 			return nil
 		}
-		result := tx.Model(&model.EmailOnboardingStep{}).Where("id = ? AND version = ?", s.ID, s.Version).Updates(map[string]any{"version": s.Version + 1, "enabled": s.Enabled, "subject": s.Subject, "body": s.Body, "action_label": s.ActionLabel, "action_url": s.ActionURL, "delay_hours": s.DelayHours, "activated_at": s.ActivatedAt, "updated_by": actor, "updated_at": now})
+		result := tx.Model(&model.EmailOnboardingStep{}).Where("id = ? AND version = ?", s.ID, s.Version).Updates(map[string]any{
+			"version":               s.Version + 1,
+			"enabled":               s.Enabled,
+			"subject":               s.Subject,
+			"body":                  s.Body,
+			"action_label":          s.ActionLabel,
+			"action_url":            s.ActionURL,
+			"subject_en":            s.SubjectEn,
+			"body_en":               s.BodyEn,
+			"action_label_en":       s.ActionLabelEn,
+			"delay_hours":           s.DelayHours,
+			"max_age_hours":         s.MaxAgeHours,
+			"skip_paid_subscribers": s.SkipPaidSubscribers,
+			"activated_at":          s.ActivatedAt,
+			"updated_by":            actor,
+			"updated_at":            now,
+		})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -269,14 +504,42 @@ func SaveOnboardingStep(ctx context.Context, s model.EmailOnboardingStep, actor 
 	})
 }
 func InsertEmailDeliveries(ctx context.Context, rows []model.EmailDelivery) error {
+	_, err := InsertEmailDeliveriesCount(ctx, rows)
+	return err
+}
+func InsertEmailDeliveriesCount(ctx context.Context, rows []model.EmailDelivery) (int, error) {
 	if len(rows) == 0 {
-		return nil
+		return 0, nil
 	}
 	d := currentDB()
 	if d == nil {
-		return ErrServiceDBNotInitialized
+		return 0, ErrServiceDBNotInitialized
 	}
-	return d.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 100).Error
+	var inserted int64
+	for start := 0; start < len(rows); start += 100 {
+		end := start + 100
+		if end > len(rows) {
+			end = len(rows)
+		}
+		batch := rows[start:end]
+		result := d.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&batch)
+		if result.Error != nil {
+			return int(inserted), result.Error
+		}
+		inserted += result.RowsAffected
+	}
+	return int(inserted), nil
+}
+func OnboardingDeliveryExists(ctx context.Context, stepID, userID string) (bool, error) {
+	d := currentDB()
+	if d == nil {
+		return false, ErrServiceDBNotInitialized
+	}
+	var n int64
+	err := d.WithContext(ctx).Model(&model.EmailDelivery{}).
+		Where("campaign_id = ? AND step_id = ? AND user_id = ?", "", stepID, userID).
+		Count(&n).Error
+	return n > 0, err
 }
 func EmailSuppressed(ctx context.Context, email string) (bool, error) {
 	d := currentDB()
@@ -499,9 +762,6 @@ func OnboardingPredecessorSent(ctx context.Context, row model.EmailDelivery) (bo
 	previous := ""
 	if row.StepID == "first_steps" {
 		previous = "hello"
-	}
-	if row.StepID == "discover_more" {
-		previous = "first_steps"
 	}
 	if previous == "" {
 		return true, nil

@@ -29,9 +29,9 @@
     },
     {
       "planId": "PLUS",
-      "displayName": "Plus · 20 GB",
+      "displayName": "Plus Go",
       "kind": "subscription",
-      "includedQuotaBytes": 21474836480,
+      "includedQuotaBytes": 32212254720,
       "highSpeedQuotaBytes": 0,
       "packageName": "plus",
       "priceAmount": 2000,
@@ -58,12 +58,12 @@
     },
     {
       "planId": "PLUS-MONTHLY-2026",
-      "displayName": "Plus · 30 GB",
+      "displayName": "Plus",
       "kind": "subscription",
-      "includedQuotaBytes": 32212254720,
+      "includedQuotaBytes": 64424509440,
       "highSpeedQuotaBytes": 0,
       "packageName": "plus",
-      "priceAmount": 3000,
+      "priceAmount": 3900,
       "priceCurrency": "CNY",
       "priceUnit": "month",
       "priceMultipliers": { "fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0 },
@@ -89,10 +89,10 @@
       "planId": "PRO-MONTHLY-V2",
       "displayName": "Pro 月付",
       "kind": "subscription",
-      "includedQuotaBytes": 53687091200,
+      "includedQuotaBytes": 64424509440,
       "highSpeedQuotaBytes": 32212254720,
       "packageName": "pro",
-      "priceAmount": 5000,
+      "priceAmount": 5900,
       "priceCurrency": "CNY",
       "priceUnit": "month",
       "priceMultipliers": { "fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0 },
@@ -107,7 +107,7 @@
         "quota_cycle": "natural_month",
         "dunning": { "policy": "pause_traffic", "grace_days": 3 },
         "comparison_matrix": {
-          "resources": "50GB Media-Pool + 30GB Pro-EC2-Pool",
+          "resources": "60GB Media-Pool + 30GB Pro-EC2-Pool",
           "exit_ip": "Pro 专属高速节点"
         }
       },
@@ -116,64 +116,8 @@
       "sortOrder": 20
     },
     {
-      "planId": "PRO-YEARLY-V2",
-      "displayName": "Pro 年付",
-      "kind": "subscription",
-      "includedQuotaBytes": 53687091200,
-      "highSpeedQuotaBytes": 32212254720,
-      "packageName": "pro",
-      "priceAmount": 50000,
-      "priceCurrency": "CNY",
-      "priceUnit": "year",
-      "priceMultipliers": { "fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0 },
-      "features": {
-        "family": "pro",
-        "tier_rank": 20,
-        "audience": "订阅用户",
-        "sla": "standard",
-        "session_persistence": true,
-        "fast_lane": { "mode": "quota" },
-        "quota_cycle": "natural_month",
-        "dunning": { "policy": "pause_traffic", "grace_days": 3 },
-        "comparison_matrix": {
-          "resources": "50GB/月 Media-Pool + 30GB/月 Pro-EC2-Pool",
-          "exit_ip": "Pro 专属高速节点"
-        }
-      },
-      "trialDays": 0,
-      "active": true,
-      "sortOrder": 25
-    },
-    {
-      "planId": "CUSTOM-NODE-MONTHLY-2026",
-      "displayName": "定制节点",
-      "kind": "subscription",
-      "includedQuotaBytes": 0,
-      "packageName": "custom",
-      "priceAmount": 8000,
-      "priceCurrency": "CNY",
-      "priceUnit": "month",
-      "priceMultipliers": { "fast_lane_cny_per_gb": 0, "vps_lane_cny_per_gb": 0 },
-      "features": {
-        "family": "custom",
-        "tier_rank": 30,
-        "checkout_mode": "subscription",
-        "audience": "订阅用户",
-        "quota_label": "独享IP · 独享节点",
-        "dunning": { "policy": "pause_traffic", "grace_days": 3 },
-        "comparison_matrix": {
-          "resources": "独享节点",
-          "exit_ip": "独享IP",
-          "ip_changes": "每个月免费更换一次，再次更换10元/次"
-        }
-      },
-      "trialDays": 0,
-      "active": true,
-      "sortOrder": 40
-    },
-    {
       "planId": "CUSTOM-AI-CONSULT-2026",
-      "displayName": "开源解决方案/AI工具咨询",
+      "displayName": "Custom 节点和咨询",
       "kind": "service",
       "includedQuotaBytes": 0,
       "packageName": "custom",
@@ -187,7 +131,7 @@
         "checkout_mode": "payment",
         "price_unit_label": "小时/次",
         "audience": "面向非订阅用户的付费服务",
-        "description": "支持：MacOS Windows Linux IOS Android，不支持：国产华为纯血鸿蒙系统",
+        "description": "定制节点与开源解决方案/AI工具咨询（100元/小时/次；支持：MacOS Windows Linux IOS Android，不支持：国产华为纯血鸿蒙系统）",
         "dunning": { "policy": "none", "grace_days": 3 },
         "comparison_matrix": {
           "support": "MacOS / Windows / Linux / IOS / Android（不支持国产华为纯血鸿蒙系统）"

@@ -45,9 +45,6 @@ func (h *handler) listAgentUsers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if pendingTeamResponse(c) {
-		return
-	}
 	scope, valid := agentResourceScope(identity.Groups)
 	if !valid {
 		c.JSON(http.StatusForbidden, gin.H{"error": "agent_scope_invalid"})
@@ -63,23 +60,17 @@ func (h *handler) listAgentUsers(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "list_users_failed"})
 		return
 	}
-	approvalStatus := ""
-	if e, ok := teamEnrollment(c); ok {
-		approvalStatus = e.Status
-		revision = enrollmentRevision(e) + "-" + revision
-	}
 	c.Header("ETag", `"`+revision+`"`)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, agentproto.ClientListResponse{
-		AgentID:          identity.ID,
-		NodeID:           identity.NodeID,
-		EnrollmentStatus: approvalStatus,
-		Scope:            &scope,
-		RoutingPolicy:    policy,
-		Clients:          clients,
-		Total:            len(clients),
-		Revision:         revision,
-		GeneratedAt:      time.Now().UTC(),
+		AgentID:       identity.ID,
+		NodeID:        identity.NodeID,
+		Scope:         &scope,
+		RoutingPolicy: policy,
+		Clients:       clients,
+		Total:         len(clients),
+		Revision:      revision,
+		GeneratedAt:   time.Now().UTC(),
 	})
 }
 
@@ -107,17 +98,13 @@ func agentRoutingPolicyForScope(scope agentproto.UserScope, policy routingpolicy
 // assignment, never directly from node request metadata.
 // Requiring the argument prevents a caller from silently defaulting to public.
 func (h *handler) authorizedAgentClients(ctx context.Context, groups []string) ([]xrayconfig.Client, string, error) {
-	clients, _, revision, err := h.authorizedAgentClientsWithPolicy(ctx, groups)
+	clients, _, revision, err := h.authorizedAgentClientsWithPolicy(ctx, groups, "")
 	return clients, revision, err
 }
 
-func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups []string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
+func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups []string, nodeID string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
 	if _, valid := agentNetworkScope(groups); !valid {
 		return nil, nil, "", errors.New("invalid agent network scope")
-	}
-	teamStore, ok := h.store.(store.NetworkTeamStore)
-	if !ok {
-		return nil, nil, "", errors.New("network team store unavailable")
 	}
 	clients := make([]xrayconfig.Client, 0, 16)
 	scope, valid := agentResourceScope(groups)
@@ -141,7 +128,7 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 
 	// Read access pauses after reconciliation. Remaining quota may be negative,
 	// but quota exhaustion alone must not withhold otherwise authorized clients.
-	blocked, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	blocked, err := h.proxyBlockedIDs(ctx)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -155,21 +142,12 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		blockedEmails[strings.ToLower(strings.TrimSpace(email))] = true
 	}
 
-	teams, err := teamStore.ListNetworkTeams(ctx)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	members, err := teamStore.ListNetworkMemberships(ctx)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	memberByUser := make(map[string]store.NetworkMembership, len(members))
-	for _, member := range members {
-		memberByUser[member.UserID] = member
-	}
-	now := time.Now().UTC()
-	for _, u := range users {
-		access := accessFromNetworkMembership(memberByUser[u.ID], teams, now)
+	for i := range users {
+		u := users[i]
+		if store.IsReviewTarget(&u) && (!store.HasReviewAccess(&u) || !reviewNodeAllowed(nodeID, scope.ResourceClass)) {
+			continue
+		}
+		access := networkAccess{AccountID: u.ID, Mode: "personal", Allowed: true}
 		if !networkScopeAllows(access, groups) {
 			continue
 		}
@@ -177,15 +155,16 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		if err != nil {
 			return nil, nil, "", err
 		}
-		publicEmailOverride := agentproto.PublicResourceClass(scope.ResourceClass) && access.Mode != "dedicated" && publicUnionEmailMatches(groups, &u)
+		publicEmailOverride := agentproto.PublicResourceClass(scope.ResourceClass) && publicUnionEmailMatches(groups, &u)
 		if !agentResourceScopeAllowsUser(scope, access, &u, packageName) && !publicEmailOverride {
 			continue
 		}
 		if !u.Active {
 			continue
 		}
-		// Every class, including demo accounts, honors the operator/billing blacklist.
-		if blocked[strings.TrimSpace(u.ID)] || blockedEmails[strings.ToLower(strings.TrimSpace(u.Email))] {
+		// Every class, including demo accounts, honors the operator/billing blacklist,
+		// except the protected review account while its Review window is active.
+		if !store.HasReviewAccess(&u) && (blocked[strings.TrimSpace(u.ID)] || blockedEmails[strings.ToLower(strings.TrimSpace(u.Email))]) {
 			continue
 		}
 
@@ -200,6 +179,9 @@ func (h *handler) authorizedAgentClientsWithPolicy(ctx context.Context, groups [
 		// until they complete verification if required.
 		if !store.AccountAccessVerified(&u) {
 			continue
+		}
+		if err := h.ensureReviewProxyUUID(ctx, &u); err != nil {
+			return nil, nil, "", err
 		}
 
 		id := strings.TrimSpace(u.ProxyUUID)
@@ -269,8 +251,15 @@ func (h *handler) authorizedAgentClientsForIdentity(ctx context.Context, identit
 	return clients, revision, err
 }
 
+func (h *handler) invalidateAgentUsersCache() {
+	h.agentUsersCacheMu.Lock()
+	clear(h.agentUsersCache)
+	h.agentUsersCacheMu.Unlock()
+}
+
 func (h *handler) authorizedAgentClientsForIdentityWithPolicy(ctx context.Context, identity agentserver.Identity, rawAllowedEmails string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
-	if h.agentUsersCacheTTL > 0 {
+	// Recheck review membership on each US node pull, including across replicas.
+	if h.agentUsersCacheTTL > 0 && reviewNodeKey(identity.NodeID, identity.ID) != reviewEntry {
 		key := identity.ID + "\x00" + identity.NodeID + "\x00" + strings.Join(identity.Groups, ",") + "\x00" + rawAllowedEmails
 		now := time.Now()
 		h.agentUsersCacheMu.Lock()
@@ -314,7 +303,7 @@ func (h *handler) computeAgentClientsForIdentityWithPolicy(ctx context.Context, 
 	if !valid {
 		return nil, nil, "", errors.New("invalid agent resource scope")
 	}
-	baseClients, routingPolicy, baseRevision, err := h.authorizedAgentClientsWithPolicy(ctx, identity.Groups)
+	baseClients, routingPolicy, baseRevision, err := h.authorizedAgentClientsWithPolicy(ctx, identity.Groups, reviewNodeKey(identity.NodeID, identity.ID))
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -358,15 +347,11 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 	if !store.ValidAgentFreeGrantNodeID(nodeID) {
 		return nil, nil
 	}
-	teamStore, ok := h.store.(store.NetworkTeamStore)
-	if !ok {
-		return nil, errors.New("network team store unavailable")
-	}
 	users, err := h.store.ListUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	blocked, err := h.store.ListProxyBlockedAccountUUIDs(ctx)
+	blocked, err := h.proxyBlockedIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -378,21 +363,12 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 	for _, email := range emails {
 		blockedEmails[strings.ToLower(strings.TrimSpace(email))] = true
 	}
-	teams, err := teamStore.ListNetworkTeams(ctx)
-	if err != nil {
-		return nil, err
-	}
-	members, err := teamStore.ListNetworkMemberships(ctx)
-	if err != nil {
-		return nil, err
-	}
-	memberByUser := make(map[string]store.NetworkMembership, len(members))
-	for _, member := range members {
-		memberByUser[member.UserID] = member
-	}
 	now := time.Now().UTC()
 	out := make([]xrayconfig.Client, 0)
 	for _, u := range users {
+		if store.IsReviewTarget(&u) {
+			continue
+		}
 		grant, ok := store.ActiveAgentFreeGrant(&u, nodeID, now)
 		if !ok {
 			continue
@@ -403,8 +379,8 @@ func (h *handler) authorizedCustomTempFreeClients(ctx context.Context, identity 
 		if blocked[strings.TrimSpace(u.ID)] || blockedEmails[strings.ToLower(strings.TrimSpace(u.Email))] {
 			continue
 		}
-		access := accessFromNetworkMembership(memberByUser[u.ID], teams, now)
-		if !networkScopeAllows(access, identity.Groups) || access.Mode == "dedicated" {
+		access := networkAccess{AccountID: u.ID, Mode: "personal", Allowed: true}
+		if !networkScopeAllows(access, identity.Groups) {
 			continue
 		}
 		packageName, err := h.billingPackageName(ctx, &u)
@@ -484,25 +460,6 @@ func (h *handler) watchAgentUsers(c *gin.Context) {
 
 	identity, ok := h.resolveScopedAgent(c, *credIdentity, "")
 	if !ok {
-		return
-	}
-
-	if e, managed := teamEnrollment(c); managed {
-		revision := enrollmentRevision(e)
-		if e.Status == "approved" {
-			_, usersRevision, err := h.authorizedAgentClients(c.Request.Context(), identity.Groups)
-			if err != nil {
-				respondError(c, 503, "agent_users_unavailable", "team users unavailable")
-				return
-			}
-			revision += "-" + usersRevision
-		}
-		// Explicit bounded polling rechecks assignment authority on every
-		// connection; no captured identity survives a revoke/reassignment.
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-store")
-		c.Header("X-Agent-Event-Mode", "poll")
-		c.String(200, "event: users-changed\ndata: %s\n\n", revision)
 		return
 	}
 
@@ -656,3 +613,16 @@ func (h *handler) reportAgentStatus(c *gin.Context) {
 }
 
 var _ = agentserver.Identity{}
+
+const reviewEntry = "us-xconnect-01.svc.plus"
+
+func reviewNodeKey(nodeID, agentID string) string {
+	if id := strings.TrimSpace(nodeID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(agentID)
+}
+
+func reviewNodeAllowed(id, class string) bool {
+	return id == reviewEntry && agentproto.PublicResourceClass(class)
+}

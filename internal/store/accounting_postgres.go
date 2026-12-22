@@ -554,8 +554,8 @@ func (s *postgresStore) UpsertAccountQuotaState(ctx context.Context, state *Acco
 
 	const query = `
 		INSERT INTO account_quota_states (
-			account_uuid, remaining_included_quota, remaining_high_speed_quota, current_balance, arrears, arrears_since, throttle_state, suspend_state, proxy_access_state, last_rated_bucket_at, period_start, period_end, effective_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			account_uuid, remaining_included_quota, remaining_high_speed_quota, current_balance, arrears, arrears_since, throttle_state, suspend_state, proxy_access_state, last_rated_bucket_at, period_start, period_end, effective_at, quota_exhausted_pause
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (account_uuid) DO UPDATE SET
 			remaining_included_quota = EXCLUDED.remaining_included_quota,
 			remaining_high_speed_quota = EXCLUDED.remaining_high_speed_quota,
@@ -565,6 +565,7 @@ func (s *postgresStore) UpsertAccountQuotaState(ctx context.Context, state *Acco
 			throttle_state = EXCLUDED.throttle_state,
 			suspend_state = EXCLUDED.suspend_state,
 			proxy_access_state = EXCLUDED.proxy_access_state,
+ quota_exhausted_pause = EXCLUDED.proxy_access_state = 'paused' AND EXCLUDED.quota_exhausted_pause,
 			last_rated_bucket_at = EXCLUDED.last_rated_bucket_at,
 			period_start = EXCLUDED.period_start,
 			period_end = EXCLUDED.period_end,
@@ -595,7 +596,7 @@ func (s *postgresStore) UpsertAccountQuotaState(ctx context.Context, state *Acco
 	if suspendState == "" {
 		suspendState = "active"
 	}
-	return s.db.QueryRowContext(
+	return s.projection(ctx).QueryRowContext(
 		ctx,
 		query,
 		strings.TrimSpace(state.AccountUUID),
@@ -611,30 +612,25 @@ func (s *postgresStore) UpsertAccountQuotaState(ctx context.Context, state *Acco
 		periodStart,
 		periodEnd,
 		state.EffectiveAt.UTC(),
+		state.QuotaExhaustedPause,
 	).Scan(&state.UpdatedAt)
 }
 
 func (s *postgresStore) GetAccountQuotaState(ctx context.Context, accountUUID string) (*AccountQuotaState, error) {
-	// Expire only a recorded manual reset; preserve financial and suspension state.
-	if _, err := s.db.ExecContext(ctx, `UPDATE account_quota_states q SET
- remaining_included_quota=GREATEST(0,p.included_quota_bytes-COALESCE((SELECT SUM(GREATEST(total_bytes,0)) FROM traffic_minute_buckets b WHERE b.account_uuid=q.account_uuid AND b.routing_pool <> 'Pro-EC2-Pool' AND b.bucket_start >= date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)),
- remaining_high_speed_quota=GREATEST(0,p.high_speed_quota_bytes-COALESCE((SELECT SUM(GREATEST(total_bytes,0)) FROM traffic_minute_buckets b WHERE b.account_uuid=q.account_uuid AND b.routing_pool = 'Pro-EC2-Pool' AND b.bucket_start >= date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)),
- period_start=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',
- period_end=(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC',effective_at=now(),updated_at=now()
- FROM account_billing_profiles p WHERE q.account_uuid=$1 AND p.account_uuid=q.account_uuid
- AND q.period_end<=now() AND EXISTS(SELECT 1 FROM audit_logs a WHERE a.action='admin.monthly_usage.reset' AND a.details->>'target_uuid'=$1::text
- AND (CASE WHEN a.action='admin.monthly_usage.reset' THEN (a.details->'after'->>'period_start')::timestamptz END)=q.period_start
- AND (CASE WHEN a.action='admin.monthly_usage.reset' THEN (a.details->'after'->>'period_end')::timestamptz END)=q.period_end)`, accountUUID); err != nil {
+	if _, err := s.projection(ctx).ExecContext(ctx, "SELECT public.expire_account_monthly_usage_reset($1, $2)", accountUUID, DualBucketProGateEnabled()); err != nil {
 		return nil, err
 	}
 
-	const query = `
-		SELECT account_uuid, remaining_included_quota, remaining_high_speed_quota, current_balance, arrears, arrears_since, throttle_state, suspend_state, proxy_access_state, last_rated_bucket_at, period_start, period_end, effective_at, updated_at
+	query := `
+		SELECT account_uuid, remaining_included_quota, remaining_high_speed_quota, current_balance, arrears, arrears_since, throttle_state, suspend_state, proxy_access_state, last_rated_bucket_at, period_start, period_end, effective_at, updated_at, operator_paused, quota_exhausted_pause
 		FROM account_quota_states
 		WHERE account_uuid = $1`
+	if s.appleTx(ctx) != nil {
+		query += " FOR UPDATE"
+	}
 	var state AccountQuotaState
 	var arrearsSince, periodStart, periodEnd sql.NullTime
-	err := s.db.QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
+	err := s.projection(ctx).QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
 		&state.AccountUUID,
 		&state.RemainingIncludedQuota,
 		&state.RemainingHighSpeedQuota,
@@ -649,6 +645,8 @@ func (s *postgresStore) GetAccountQuotaState(ctx context.Context, accountUUID st
 		&periodEnd,
 		&state.EffectiveAt,
 		&state.UpdatedAt,
+		&state.OperatorPaused,
+		&state.QuotaExhaustedPause,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -672,11 +670,22 @@ func (s *postgresStore) GetAccountQuotaState(ctx context.Context, accountUUID st
 }
 
 func (s *postgresStore) ListProxyBlockedAccountUUIDs(ctx context.Context) (map[string]bool, error) {
+	// An idle, exhausted account might never reach the billing writer or usage API.
+	if _, err := s.db.ExecContext(ctx, `SELECT public.expire_account_monthly_usage_reset(q.account_uuid, $1)
+		FROM account_quota_states q WHERE q.quota_exhausted_pause AND q.period_end <= now()
+		AND EXISTS (SELECT 1 FROM audit_logs a WHERE a.action='admin.monthly_usage.reset'
+			AND a.details->>'target_uuid'=q.account_uuid::text
+			AND (CASE WHEN a.action='admin.monthly_usage.reset' THEN (a.details->'after'->>'period_start')::timestamptz END)=q.period_start
+			AND (CASE WHEN a.action='admin.monthly_usage.reset' THEN (a.details->'after'->>'period_end')::timestamptz END)=q.period_end)
+		ORDER BY q.account_uuid`, DualBucketProGateEnabled()); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT q.account_uuid
 		FROM account_quota_states q
 		WHERE q.suspend_state = 'suspended'
-		   OR q.proxy_access_state = 'paused'`)
+		   OR q.proxy_access_state = 'paused'
+		   OR q.operator_paused`)
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +743,7 @@ func (s *postgresStore) UpsertAccountBillingProfile(ctx context.Context, profile
 			updated_at = now()
 		RETURNING created_at, updated_at`
 
-	return s.db.QueryRowContext(
+	return s.projection(ctx).QueryRowContext(
 		ctx,
 		query,
 		strings.TrimSpace(profile.AccountUUID),
@@ -751,12 +760,15 @@ func (s *postgresStore) UpsertAccountBillingProfile(ctx context.Context, profile
 }
 
 func (s *postgresStore) GetAccountBillingProfile(ctx context.Context, accountUUID string) (*AccountBillingProfile, error) {
-	const query = `
+	query := `
 		SELECT account_uuid, package_name, included_quota_bytes, high_speed_quota_bytes, base_price_per_byte, region_multiplier, line_multiplier, peak_multiplier, offpeak_multiplier, pricing_rule_version, created_at, updated_at
 		FROM account_billing_profiles
 		WHERE account_uuid = $1`
+	if s.appleTx(ctx) != nil {
+		query += " FOR UPDATE"
+	}
 	var profile AccountBillingProfile
-	err := s.db.QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
+	err := s.projection(ctx).QueryRowContext(ctx, query, strings.TrimSpace(accountUUID)).Scan(
 		&profile.AccountUUID,
 		&profile.PackageName,
 		&profile.IncludedQuotaBytes,

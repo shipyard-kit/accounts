@@ -4,14 +4,16 @@ import "time"
 
 // Email settings and consent are independent of subscriptions and billing.
 type EmailManagementSetting struct {
-	ID            string    `gorm:"primaryKey;type:text"`
-	Version       uint64    `gorm:"not null"`
-	CompanyName   string    `gorm:"not null;type:text"`
-	PostalAddress string    `gorm:"not null;type:text"`
-	ContactEmail  string    `gorm:"not null;type:text"`
-	ConsoleURL    string    `gorm:"not null;type:text"`
-	UpdatedBy     string    `gorm:"not null;type:text"`
-	UpdatedAt     time.Time `gorm:"not null"`
+	ID                   string    `gorm:"primaryKey;type:text"`
+	Version              uint64    `gorm:"not null"`
+	CompanyName          string    `gorm:"not null;type:text"`
+	PostalAddress        string    `gorm:"not null;type:text"`
+	ContactEmail         string    `gorm:"not null;type:text"`
+	ConsoleURL           string    `gorm:"not null;type:text"`
+	UpdatedBy            string    `gorm:"not null;type:text"`
+	UpdatedAt            time.Time `gorm:"not null"`
+	SlackInviteURL       string    `gorm:"not null;type:text;default:''"`
+	SlackInviteExpiresAt *time.Time
 }
 
 type EmailPreference struct {

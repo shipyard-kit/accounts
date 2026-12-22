@@ -97,6 +97,10 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if err := h.ensureReviewProxyUUID(ctx, user); err != nil {
+		respondError(c, http.StatusInternalServerError, "proxy_uuid_provision_failed", "failed to provision proxy UUID")
+		return
+	}
 	if err := h.ensureFreeQuotaPeriod(ctx, user, time.Now().UTC()); err != nil {
 		respondError(c, 503, "quota_unavailable", "failed to reconcile quota period")
 		return
@@ -177,7 +181,6 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 	highSpeedUsagePercent := 0.0
 	suspendState := "active"
 	throttleState := "normal"
-	proxyAccessState := "active"
 	arrears := false
 	var arrearsSince *time.Time
 	var periodStart, periodEnd *time.Time
@@ -188,7 +191,6 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		remainingHighSpeedQuota = quota.RemainingHighSpeedQuota
 		suspendState = quota.SuspendState
 		throttleState = quota.ThrottleState
-		proxyAccessState = quota.ProxyAccessState
 		arrears = quota.Arrears
 		arrearsSince = quota.ArrearsSince
 		periodStart = quota.PeriodStart
@@ -229,34 +231,49 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		planContract.CurrentPlan.Unlimited = true
 		planContract.CurrentPlan.Source = "temporary_subscription_override"
 	}
-	accessQuotaExhausted := quotaExhausted
-	if dualBucketProGateEnabled() && billingProfile != nil && billingProfile.HighSpeedQuotaBytes > 0 {
-		accessQuotaExhausted = quotaExhausted && highSpeedQuotaExhausted
-	}
-	networkAccessState := "active"
-	networkAccessReason := ""
-	switch {
-	case proxyAccessState == "paused":
-		networkAccessState = "paused"
-		switch {
-		case isOneTimeTrial:
-			networkAccessReason = "trial_exhausted"
-		case billingProfile != nil && strings.EqualFold(strings.TrimSpace(billingProfile.PackageName), "paused"):
-			networkAccessReason = "subscription_required"
-		case accessQuotaExhausted:
-			networkAccessReason = "quota_exhausted"
-		default:
-			networkAccessReason = "operator_paused"
+	if store.HasReviewAccess(user) {
+		hasProfileQuota := profileErr == nil && profile != nil && profile.IncludedQuotaBytes > 0
+		if !hasProfileQuota {
+			includedQuota = store.DefaultReviewQuotaBytes
 		}
-	case suspendState == "suspended":
-		networkAccessState = "paused"
-		networkAccessReason = "billing_suspended"
-	case accessQuotaExhausted:
-		networkAccessState = "paused"
-		if isOneTimeTrial {
-			networkAccessReason = "trial_exhausted"
+		if !hasProfileQuota || quotaErr != nil || quota == nil || (quota.PeriodStart == nil && quota.RemainingIncludedQuota <= 0) {
+			remainingQuota = includedQuota
+			usedBytes = 0
 		} else {
-			networkAccessReason = "quota_exhausted"
+			if remainingQuota < 0 {
+				remainingQuota = 0
+			} else if remainingQuota > includedQuota {
+				remainingQuota = includedQuota
+			}
+			usedBytes = includedQuota - remainingQuota
+		}
+		usagePercent = float64(usedBytes) / float64(includedQuota) * 100
+		arrears = false
+		arrearsSince = nil
+		suspendState = "active"
+		throttleState = "normal"
+		highSpeedQuota = 0
+		remainingHighSpeedQuota = 0
+		highSpeedUsedBytes = 0
+		highSpeedUsagePercent = 0
+		quotaExhausted = false
+		highSpeedQuotaExhausted = false
+		billingProfile = &store.AccountBillingProfile{
+			AccountUUID:        user.ID,
+			PackageName:        "review",
+			PricingRuleVersion: "plan:" + store.BillingPlanReview,
+			IncludedQuotaBytes: includedQuota,
+		}
+		if planContract.CurrentPlan != nil {
+			planContract.CurrentPlan.MaxTrafficBytes = includedQuota
+			planContract.CurrentPlan.Unlimited = true
+			planContract.CurrentPlan.Source = "review_plan"
+		}
+	}
+	networkAccessState, networkAccessReason := "", ""
+	if quotaErr == nil || errors.Is(quotaErr, store.ErrUserNotFound) {
+		if profileErr == nil || errors.Is(profileErr, store.ErrUserNotFound) {
+			networkAccessState, networkAccessReason = networkAccessPresentation(user, billingProfile, quota)
 		}
 	}
 
@@ -268,6 +285,7 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		}
 	}
 
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"accountUuid":            user.ID,
 		"totalBytes":             totalBytes,
@@ -657,4 +675,46 @@ func (h *handler) internalNodeHeartbeat(c *gin.Context) {
 	}
 
 	c.Status(http.StatusNoContent)
+}
+
+// networkAccessPresentation describes the account-level gate shared by usage
+// and operations. Node eligibility and live reachability are evaluated separately.
+func networkAccessPresentation(user *store.User, profile *store.AccountBillingProfile, quota *store.AccountQuotaState) (string, string) {
+	if !user.Active {
+		return "paused", "account_inactive"
+	}
+	if store.ReviewAccessDisabled(user) {
+		return "paused", "review_disabled"
+	}
+	if store.HasReviewAccess(user) {
+		return "active", ""
+	}
+	if quota != nil && quota.SuspendState == "suspended" {
+		return "paused", "billing_suspended"
+	}
+	if quota != nil && quota.OperatorPaused {
+		return "paused", "operator_paused"
+	}
+	if profile != nil && strings.EqualFold(strings.TrimSpace(profile.PackageName), "paused") {
+		return "paused", "subscription_required"
+	}
+	trial := store.IsOneTimeTrialMember(user) && !store.IsWhitelistFreeMember(user)
+	if quota == nil {
+		return "", ""
+	}
+	exhausted := profile != nil && profile.IncludedQuotaBytes > 0 &&
+		store.IsMonthlyQuotaLimitMember(user) && quota.RemainingIncludedQuota <= 0
+	if exhausted && !trial && dualBucketProGateEnabled() && profile.HighSpeedQuotaBytes > 0 {
+		exhausted = quota.RemainingHighSpeedQuota <= 0
+	}
+	if exhausted || (quota.ProxyPaused() && (quota.QuotaExhaustedPause || trial)) {
+		if trial {
+			return "paused", "trial_exhausted"
+		}
+		return "paused", "quota_exhausted"
+	}
+	if quota.ProxyPaused() {
+		return "paused", "unknown"
+	}
+	return "active", ""
 }

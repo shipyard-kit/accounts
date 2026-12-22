@@ -93,11 +93,22 @@ func (s *memoryStore) RevokeMFARecoveryCodes(ctx context.Context, userID string,
 }
 
 func (s *memoryStore) CompleteMFAPasswordReset(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time) error {
+	return s.resetPassword(ctx, userID, recoveryCodeID, passwordHash, now, false)
+}
+
+func (s *memoryStore) RotateReviewPassword(ctx context.Context, userID, passwordHash string, now time.Time) error {
+	return s.resetPassword(ctx, userID, "", passwordHash, now, true)
+}
+
+func (s *memoryStore) resetPassword(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time, review bool) error {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, ok := s.byID[userID]
 	if !ok || !user.Active || user.ArchivedAt != nil {
+		return ErrMFARecoveryCodeInvalid
+	}
+	if review && (!IsReviewIdentity(user) || (user.Role != RoleUser && user.Role != RoleReadOnly)) {
 		return ErrMFARecoveryCodeInvalid
 	}
 	if recoveryCodeID != "" {
@@ -198,6 +209,14 @@ WHERE user_uuid = $1 AND consumed_at IS NULL AND revoked_at IS NULL`, userID, no
 }
 
 func (s *postgresStore) CompleteMFAPasswordReset(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time) error {
+	return s.resetPassword(ctx, userID, recoveryCodeID, passwordHash, now, false)
+}
+
+func (s *postgresStore) RotateReviewPassword(ctx context.Context, userID, passwordHash string, now time.Time) error {
+	return s.resetPassword(ctx, userID, "", passwordHash, now, true)
+}
+
+func (s *postgresStore) resetPassword(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time, review bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -217,8 +236,15 @@ RETURNING id::text`, recoveryCodeID, userID, now.UTC()).Scan(&consumedID)
 			return err
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE public.users SET password = $2
-WHERE uuid = $1 AND active = TRUE AND archived_at IS NULL`, userID, passwordHash)
+	query := `UPDATE public.users SET password = $2
+WHERE uuid = $1 AND active = TRUE AND archived_at IS NULL`
+	if review {
+		if !matchesReviewPin(userID) {
+			return ErrMFARecoveryCodeInvalid
+		}
+		query += " AND lower(trim(email)) = 'review@svc.plus' AND email_verified_at IS NOT NULL AND role IN ('user','readonly')"
+	}
+	result, err := tx.ExecContext(ctx, query, userID, passwordHash)
 	if err != nil {
 		return err
 	}

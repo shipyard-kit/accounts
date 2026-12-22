@@ -131,7 +131,9 @@
       {"generated": false,"name": "arrears_since","nullable": true,"type": "timestamp with time zone"},
       {"generated": false,"name": "period_start","nullable": true,"type": "timestamp with time zone"},
       {"generated": false,"name": "period_end","nullable": true,"type": "timestamp with time zone"},
-      {"generated": false,"name": "remaining_high_speed_quota","nullable": false,"type": "bigint"}
+      {"generated": false,"name": "remaining_high_speed_quota","nullable": false,"type": "bigint"},
+      {"generated": false,"name": "operator_paused","nullable": false,"type": "boolean"},
+      {"generated": false,"name": "quota_exhausted_pause","nullable": false,"type": "boolean"}
     ],
     "primary_key": ["account_uuid"],
     "foreign_keys": [{"columns": ["account_uuid"],"parent": "users","parent_columns": ["uuid"]}]
@@ -1780,6 +1782,18 @@
         "name": "updated_at",
         "nullable": false,
         "type": "timestamp with time zone"
+      },
+      {
+        "generated": false,
+        "name": "slack_invite_url",
+        "nullable": false,
+        "type": "text"
+      },
+      {
+        "generated": false,
+        "name": "slack_invite_expires_at",
+        "nullable": true,
+        "type": "timestamp with time zone"
       }
     ],
     "primary_key": [
@@ -2072,6 +2086,36 @@
         "name": "updated_at",
         "nullable": false,
         "type": "timestamp with time zone"
+      },
+      {
+        "generated": false,
+        "name": "subject_en",
+        "nullable": false,
+        "type": "text"
+      },
+      {
+        "generated": false,
+        "name": "body_en",
+        "nullable": false,
+        "type": "text"
+      },
+      {
+        "generated": false,
+        "name": "action_label_en",
+        "nullable": false,
+        "type": "text"
+      },
+      {
+        "generated": false,
+        "name": "max_age_hours",
+        "nullable": false,
+        "type": "bigint"
+      },
+      {
+        "generated": false,
+        "name": "skip_paid_subscribers",
+        "nullable": false,
+        "type": "boolean"
       }
     ],
     "primary_key": [

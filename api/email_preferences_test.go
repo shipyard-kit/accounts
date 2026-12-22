@@ -214,3 +214,18 @@ func TestMarketingConsentGateAndTransactionalIsolation(t *testing.T) {
 		t.Fatal("transactional mail affected by unsubscribe")
 	}
 }
+
+func TestEmailManagementOptionalPostalAddress(t *testing.T) {
+	s, err := service.ValidateEmailManagementSettings(service.EmailManagementSettings{
+		CompanyName:   "XWork Technologies LLC",
+		PostalAddress: "",
+		ContactEmail:  "support@xworktech.com",
+		ConsoleURL:    "https://xconnect.svc.plus",
+	})
+	if err != nil {
+		t.Fatalf("expected empty postalAddress to be valid, got: %v", err)
+	}
+	if got := service.FormatEmailIdentity(s); got != "XWork Technologies LLC · support@xworktech.com" {
+		t.Fatalf("unexpected formatted identity: %q", got)
+	}
+}

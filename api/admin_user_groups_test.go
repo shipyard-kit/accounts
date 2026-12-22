@@ -93,6 +93,7 @@ func TestUpdateUserGroups(t *testing.T) {
 			t.Fatalf("failed to marshal groups payload: %v", err)
 		}
 		req := httptest.NewRequest(http.MethodPut, "/api/auth/admin/users/"+userID+"/groups", bytes.NewReader(payload))
+		req.Header.Set("X-Operation-Reason", "test operation")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
