@@ -2425,15 +2425,3 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-
-func parseUnixString(value string) int64 {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return 0
-	}
-	number, err := strconv.ParseInt(trimmed, 10, 64)
-	if err != nil {
-		return 0
-	}
-	return number
-}

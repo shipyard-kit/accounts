@@ -823,14 +823,6 @@ func validateMergeUserConflicts(ctx context.Context, db *sql.DB, users []UserRec
 	return nil
 }
 
-func updateUserProxyUUID(ctx context.Context, tx *sql.Tx, userUUID, proxyUUID string, expiresAt *time.Time) error {
-	_, err := tx.ExecContext(ctx, `
-UPDATE users
-SET proxy_uuid = $1, proxy_uuid_expires_at = $2
-WHERE uuid = $3`, proxyUUID, nullableTime(expiresAt), userUUID)
-	return err
-}
-
 const userSelectColumns = `uuid, proxy_uuid, proxy_uuid_expires_at, username, password, email, email_verified, email_verified_at, level, role, groups, permissions, created_at, updated_at, mfa_totp_secret, mfa_enabled, mfa_secret_issued_at, mfa_confirmed_at`
 
 type rowScanner interface {

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"account/internal/store"
-	"github.com/gin-gonic/gin"
 )
 
 // Identity is local: provider references are attributes of the pinned payment.
@@ -27,18 +26,6 @@ type subscriptionRefundIntent struct {
 }
 
 func subscriptionRefundKey(sub *store.Subscription) string { return "subscription-refund:" + sub.ID }
-
-func (h *handler) respondSubscriptionRefund(c *gin.Context, err error) {
-	if err != nil {
-		code := http.StatusAccepted
-		if errors.Is(err, store.ErrFinanceRefundExceedsPayment) || errors.Is(err, store.ErrFinanceIdempotencyConflict) {
-			code = http.StatusConflict
-		}
-		respondError(c, code, "refund_reconcile_needed", "refund has not completed; retry this subscription request to reconcile")
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"refunded": true})
-}
 
 func (h *handler) resumeSubscriptionRefund(ctx context.Context, accountID string, sub *store.Subscription) (bool, error) {
 	op, err := h.store.GetFinanceOperation(ctx, subscriptionRefundKey(sub))

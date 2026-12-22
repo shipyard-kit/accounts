@@ -24,18 +24,6 @@ func toHomepageVideoEntryPayload(entry service.HomepageVideoEntry) homepageVideo
 	}
 }
 
-func (h *handler) getHomepageVideoPublic(c *gin.Context) {
-	entry, err := service.ResolveHomepageVideoEntry(c.Request.Context(), h.resolveTenantHost(c))
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"resolved": toHomepageVideoEntryPayload(entry),
-	})
-}
-
 func (h *handler) getHomepageVideoSettings(c *gin.Context) {
 	if _, ok := h.requireAdminPermission(c, permissionAdminSettingsRead); !ok {
 		return

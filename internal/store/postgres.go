@@ -104,10 +104,6 @@ type schemaCapabilities struct {
 	hasArchivedAt             bool
 }
 
-func (c schemaCapabilities) supportsMFA() bool {
-	return c.hasMFATOTPSecret && c.hasMFAEnabled && c.hasMFASecretIssuedAt && c.hasMFAConfirmedAt
-}
-
 type postgresStore struct {
 	db                      *sql.DB
 	allowSuperAdminCounting bool
@@ -322,10 +318,6 @@ func (s *postgresStore) createUser(ctx context.Context, user *User, executor use
 	user.UpdatedAt = updatedAt.UTC()
 	user.EmailVerified = emailVerified.Bool
 	return nil
-}
-
-func (s *postgresStore) userExists(ctx context.Context, query string, arg any) (bool, error) {
-	return userExists(ctx, s.db, query, arg)
 }
 
 func userExists(ctx context.Context, executor userInsertExecutor, query string, arg any) (bool, error) {

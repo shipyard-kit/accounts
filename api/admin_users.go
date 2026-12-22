@@ -466,7 +466,3 @@ func (h *handler) removeFromBlacklist(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "email removed from blacklist"})
 }
-
-func generateRandomUUID() string {
-	return uuid.New().String()
-}
