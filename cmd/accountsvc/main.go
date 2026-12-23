@@ -1350,6 +1350,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	enableLegacyAgentServer := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_AGENT_SERVER_ROUTES", true)
 	enableLegacyMarketingEmail := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_MARKETING_EMAIL_ROUTES", true)
 	enableLegacyTaskSessions := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_TASK_SESSION_ROUTES", true)
+	enableLegacyBilling := envBoolDefault("ACCOUNTS_ENABLE_LEGACY_BILLING_ROUTES", true)
 	enableMarketingEmailWorker := envBoolDefault("ACCOUNTS_ENABLE_MARKETING_EMAIL_WORKER", true)
 	agentUsersCacheTTL := resolveAgentUsersCacheTTL()
 
@@ -1361,6 +1362,9 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	}
 	if !enableLegacyTaskSessions {
 		logger.Info("legacy task-session routes disabled; served by task-session-orchestrator")
+	}
+	if !enableLegacyBilling {
+		logger.Info("legacy billing routes disabled; served by billing-service")
 	}
 
 	var agentRegistry *agentserver.Registry
@@ -1584,6 +1588,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 		api.WithDisableLegacyAgentServerRoutes(!enableLegacyAgentServer),
 		api.WithDisableLegacyMarketingEmailRoutes(!enableLegacyMarketingEmail),
 		api.WithDisableLegacyTaskSessionRoutes(!enableLegacyTaskSessions),
+		api.WithDisableLegacyBillingRoutes(!enableLegacyBilling),
 		api.WithAgentUsersCacheTTL(agentUsersCacheTTL),
 	)
 
@@ -1604,6 +1609,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 		"legacy_agent_server", enableLegacyAgentServer,
 		"legacy_marketing_email", enableLegacyMarketingEmail,
 		"legacy_task_sessions", enableLegacyTaskSessions,
+		"legacy_billing", enableLegacyBilling,
 		"marketing_email_worker", enableMarketingEmailWorker,
 		"agent_users_cache_ttl", agentUsersCacheTTL,
 	)

@@ -1,12 +1,12 @@
 {
   "format": 1,
-  "migration_version": 2026122301,
-  "schema_sha256": "c3a91a6033c3dbf924e77c42657216fdeaf56593558e7a8b632f51d4ff14b7bf",
-  "business_table_count": 80,
+  "migration_version": 2026122302,
+  "schema_sha256": "6033e30696ca141cdb4b1e3c4c64a228a562b9590a07d8fc62003a54e14a33f6",
+  "business_table_count": 83,
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
-      "sha256": "1a0512538db1f3c8a71710d9269412ee6169762177c21822faa7e7d2b74951ac"
+      "sha256": "1de0daaa42c67a3593881c007622cdba9a9f9161c605c66cf8bdcc9f2a3c0087"
     },
     {
       "path": "internal/model/admin_setting.go",
@@ -46,7 +46,7 @@
     },
     {
       "path": "scripts/qualify-native-schema.mjs",
-      "sha256": "82d22ac870e52232f4d394c84c046659f0ea457128b3607c0450657445be5707"
+      "sha256": "03b3bb78df9b08597783a6fc6b1bbe7f13561cc208973969714b274793df4363"
     },
     {
       "path": "sql/migrations/2026081201_bridge_credentials.up.sql",
@@ -193,6 +193,10 @@
       "sha256": "b35188c9f41035cf10c2272c16e5c58ca6fe6d7c1f952b9c5a5f035b9a95f685"
     },
     {
+      "path": "sql/migrations/2026122302_core_api_v1_durable_tables.up.sql",
+      "sha256": "fae533f954f8f1b8e1d73c04dfd99e49f28284cc47b17e6337a8ebc3e0ec9d9e"
+    },
+    {
       "path": "sql/schema.sql",
       "sha256": "b7cf8aa23d8fb12fe003873b9a9fd458226c57ce332d0818d4a73a04813e11b1"
     }
@@ -209,6 +213,9 @@
     "billing_plans",
     "billing_source_sync_state",
     "bridge_credentials",
+    "core_entitlement_decisions",
+    "core_idempotency_keys",
+    "core_usage_events",
     "email_blacklist",
     "email_campaigns",
     "email_deliveries",

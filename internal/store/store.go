@@ -513,11 +513,18 @@ var (
 // writes — so the table stays proportional to operator activity rather than
 // to traffic.
 type AuditLog struct {
-	UUID      string         `json:"uuid"`
-	Action    string         `json:"action"`
-	ActorUUID string         `json:"actorUuid"`
-	Details   map[string]any `json:"details"`
-	CreatedAt time.Time      `json:"createdAt"`
+	UUID       string         `json:"uuid"`
+	Action     string         `json:"action"`
+	ActorUUID  string         `json:"actorUuid"`
+	Details    map[string]any `json:"details"`
+	CreatedAt  time.Time      `json:"createdAt"`
+	EventID    string         `json:"eventId,omitempty"`
+	TenantID   string         `json:"tenantId,omitempty"`
+	ProductID  string         `json:"productId,omitempty"`
+	ActorID    string         `json:"actorId,omitempty"`
+	Source     string         `json:"source,omitempty"`
+	RequestID  string         `json:"requestId,omitempty"`
+	OccurredAt *time.Time     `json:"occurredAt,omitempty"`
 }
 
 // AuditLogFilter narrows an audit query. ActionPrefix matches on the
@@ -990,6 +997,9 @@ type memoryStore struct {
 	trafficMinuteBuckets    map[string]*TrafficMinuteBucket
 	billingLedgerEntries    map[string]*BillingLedgerEntry
 	auditLogs               []*AuditLog
+	coreEntitlements        map[string]*CoreEntitlementDecision
+	coreIdempotency         map[string]*CoreIdempotencyRecord
+	coreUsageEvents         map[string]*CoreUsageEvent
 	adminPlanGroupPreviews  map[string]AdminPlanGroupPreview
 	adminPlanGroupConsumed  map[string]string
 	accountQuotaStates      map[string]*AccountQuotaState
@@ -1113,6 +1123,9 @@ func newMemoryStore(allowSuperAdminCounting bool) Store {
 		trafficMinuteBuckets:    make(map[string]*TrafficMinuteBucket),
 		billingLedgerEntries:    make(map[string]*BillingLedgerEntry),
 		auditLogs:               make([]*AuditLog, 0),
+		coreEntitlements:        make(map[string]*CoreEntitlementDecision),
+		coreIdempotency:         make(map[string]*CoreIdempotencyRecord),
+		coreUsageEvents:         make(map[string]*CoreUsageEvent),
 		adminPlanGroupPreviews:  make(map[string]AdminPlanGroupPreview),
 		adminPlanGroupConsumed:  make(map[string]string),
 		accountQuotaStates:      make(map[string]*AccountQuotaState),

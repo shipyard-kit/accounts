@@ -138,6 +138,7 @@ type handler struct {
 	disableLegacyAgentServerRoutes    bool
 	disableLegacyMarketingEmailRoutes bool
 	disableLegacyTaskSessionRoutes    bool
+	disableLegacyBillingRoutes        bool
 	agentUsersCacheTTL                time.Duration
 	agentUsersCacheMu                 sync.Mutex
 	agentUsersCache                   map[string]cachedAgentUsersEntry
@@ -444,6 +445,15 @@ func WithDisableLegacyTaskSessionRoutes(disabled bool) Option {
 	}
 }
 
+// WithDisableLegacyBillingRoutes disables legacy billing, subscription,
+// Stripe, Apple IAP, and referral HTTP routes once single-writer ownership
+// cuts over to billing-service. Default is false (legacy billing routes enabled).
+func WithDisableLegacyBillingRoutes(disabled bool) Option {
+	return func(h *handler) {
+		h.disableLegacyBillingRoutes = disabled
+	}
+}
+
 // WithAgentUsersCacheTTL configures short-lived response caching for agent client lookups.
 func WithAgentUsersCacheTTL(ttl time.Duration) Option {
 	return func(h *handler) {
@@ -661,32 +671,34 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		authGroup.POST("/account/deletion-request/email-code", h.issueAccountDeletionEmailCode)
 	}
 
-	authProtected.GET("/subscriptions", h.listSubscriptions)
-	authProtected.POST("/subscriptions", h.upsertSubscription)
-	authProtected.POST("/subscriptions/cancel", h.cancelSubscription)
-	authProtected.POST("/subscriptions/resume", h.resumeSubscription)
-	authProtected.POST("/subscriptions/refresh", h.refreshSubscriptionState)
-	authProtected.POST("/subscriptions/refund", h.refundSubscription)
-	authProtected.GET("/subscriptions/refund", h.subscriptionRefundStatus)
-	authProtected.POST("/stripe/checkout", h.stripeCheckout)
-	authProtected.GET("/stripe/subscription/renewal", h.stripeRenewalStatus)
-	authProtected.POST("/stripe/subscription/renewal/preview", h.stripeRenewalPreview)
-	authProtected.POST("/stripe/subscription/renewal", h.stripeRenewalApply)
-	authProtected.POST("/stripe/subscription/preview", h.stripeSubscriptionPreview)
-	authProtected.GET("/stripe/subscription/pending", h.stripeSubscriptionPending)
-	authProtected.POST("/stripe/subscription/retry", h.stripeSubscriptionRetry)
-	authProtected.POST("/stripe/portal", h.stripePortal)
-	authProtected.GET("/referrals", h.getReferralOverview)
-	authProtected.GET("/admin/referrals/campaign", h.adminGetReferralCampaign)
-	authProtected.POST("/admin/referrals/reconcile", h.adminReconcileReferralInvoices)
-	authProtected.PUT("/admin/referrals/campaign", h.adminConfigureReferralCampaign)
-	authProtected.POST("/admin/referrals/campaign/open", h.adminOpenReferralCampaign)
-	authProtected.POST("/admin/referrals/campaign/close", h.adminCloseReferralCampaign)
-	authProtected.POST("/referrals/settlements", h.requestReferralSettlement)
-	authProtected.POST("/admin/referrals/settlements/:settlementId/complete", h.adminCompleteReferralSettlement)
-	authProtected.POST("/admin/referrals/settlements/:settlementId/reconcile-paid", h.adminReconcileReferralSettlement)
-	authProtected.POST("/admin/referrals/settlements/:settlementId/reject", h.adminRejectReferralSettlement)
-	authProtected.POST("/admin/referrals/rewards/:rewardId/reverse", h.adminReverseReferralReward)
+	if !h.disableLegacyBillingRoutes {
+		authProtected.GET("/subscriptions", h.listSubscriptions)
+		authProtected.POST("/subscriptions", h.upsertSubscription)
+		authProtected.POST("/subscriptions/cancel", h.cancelSubscription)
+		authProtected.POST("/subscriptions/resume", h.resumeSubscription)
+		authProtected.POST("/subscriptions/refresh", h.refreshSubscriptionState)
+		authProtected.POST("/subscriptions/refund", h.refundSubscription)
+		authProtected.GET("/subscriptions/refund", h.subscriptionRefundStatus)
+		authProtected.POST("/stripe/checkout", h.stripeCheckout)
+		authProtected.GET("/stripe/subscription/renewal", h.stripeRenewalStatus)
+		authProtected.POST("/stripe/subscription/renewal/preview", h.stripeRenewalPreview)
+		authProtected.POST("/stripe/subscription/renewal", h.stripeRenewalApply)
+		authProtected.POST("/stripe/subscription/preview", h.stripeSubscriptionPreview)
+		authProtected.GET("/stripe/subscription/pending", h.stripeSubscriptionPending)
+		authProtected.POST("/stripe/subscription/retry", h.stripeSubscriptionRetry)
+		authProtected.POST("/stripe/portal", h.stripePortal)
+		authProtected.GET("/referrals", h.getReferralOverview)
+		authProtected.GET("/admin/referrals/campaign", h.adminGetReferralCampaign)
+		authProtected.POST("/admin/referrals/reconcile", h.adminReconcileReferralInvoices)
+		authProtected.PUT("/admin/referrals/campaign", h.adminConfigureReferralCampaign)
+		authProtected.POST("/admin/referrals/campaign/open", h.adminOpenReferralCampaign)
+		authProtected.POST("/admin/referrals/campaign/close", h.adminCloseReferralCampaign)
+		authProtected.POST("/referrals/settlements", h.requestReferralSettlement)
+		authProtected.POST("/admin/referrals/settlements/:settlementId/complete", h.adminCompleteReferralSettlement)
+		authProtected.POST("/admin/referrals/settlements/:settlementId/reconcile-paid", h.adminReconcileReferralSettlement)
+		authProtected.POST("/admin/referrals/settlements/:settlementId/reject", h.adminRejectReferralSettlement)
+		authProtected.POST("/admin/referrals/rewards/:rewardId/reverse", h.adminReverseReferralReward)
+	}
 
 	authProtected.GET("/admin/settings", h.getAdminSettings)
 	authProtected.POST("/admin/settings", h.updateAdminSettings)
@@ -715,32 +727,34 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.GET("/admin/homepage-video", h.getHomepageVideoSettings)
 	authProtected.PUT("/admin/homepage-video", h.updateHomepageVideoSettings)
 
-	// Billing plan catalog CRUD (billing P1); reuses admin settings permissions.
-	authProtected.GET("/admin/billing/plans", h.adminListBillingPlans)
-	authProtected.GET("/admin/billing/stripe-profiles", h.adminListStripeProfiles)
-	authProtected.PUT("/admin/billing/plans/:planId", h.adminUpsertBillingPlan)
-	authProtected.DELETE("/admin/billing/plans/:planId", h.adminDeleteBillingPlan)
-	authProtected.GET("/admin/billing/whitelist-groups", h.adminListWhitelistGroups)
-	authProtected.PUT("/admin/billing/whitelist-groups/:groupId", h.adminUpdateWhitelistGroup)
-	authProtected.POST("/admin/billing/whitelist-groups/:groupId/members", h.adminAddWhitelistGroupMember)
-	authProtected.DELETE("/admin/billing/whitelist-groups/:groupId/members/:userId", h.adminRemoveWhitelistGroupMember)
-	// Manual dunning recovery (billing P1.5): clear arrears + lift suspension.
-	authProtected.POST("/admin/billing/accounts/:accountUUID/clear-arrears", h.adminClearArrears)
-	// Operations console (ops P0). Every write here records an audit entry
-	// with a mandatory reason; see api/audit.go.
-	authProtected.GET("/admin/billing/overview", h.adminBillingOverview)
-	authProtected.GET("/admin/billing/ledger", h.adminBillingLedger)
-	authProtected.GET("/admin/billing/reconciliation", h.adminBillingReconciliation)
-	authProtected.GET("/admin/billing/accounts", h.listUsers)
-	authProtected.GET("/admin/billing/accounts/:accountUUID", h.adminGetBillingAccount)
-	authProtected.POST("/admin/billing/accounts/:accountUUID/reconcile-subscriptions", h.adminReconcileAccountSubscriptions)
-	authProtected.POST("/admin/billing/accounts/:accountUUID/plan", h.adminAssignPlan)
-	authProtected.PUT("/admin/users/:userId/plan-group", h.adminAssignPlanGroup)
-	authProtected.PUT("/admin/users/plan-groups/batch", h.adminAssignPlanGroupsBatch)
-	authProtected.GET("/admin/users/subscription-records", h.adminListSubscriptionRecords)
-	authProtected.POST("/admin/billing/accounts/:accountUUID/quota", h.adminAdjustQuota)
-	authProtected.POST("/admin/billing/accounts/:accountUUID/reset-monthly-usage", h.adminResetMonthlyUsage)
-	authProtected.POST("/admin/billing/accounts/:accountUUID/balance", h.adminAdjustBalance)
+	if !h.disableLegacyBillingRoutes {
+		// Billing plan catalog CRUD (billing P1); reuses admin settings permissions.
+		authProtected.GET("/admin/billing/plans", h.adminListBillingPlans)
+		authProtected.GET("/admin/billing/stripe-profiles", h.adminListStripeProfiles)
+		authProtected.PUT("/admin/billing/plans/:planId", h.adminUpsertBillingPlan)
+		authProtected.DELETE("/admin/billing/plans/:planId", h.adminDeleteBillingPlan)
+		authProtected.GET("/admin/billing/whitelist-groups", h.adminListWhitelistGroups)
+		authProtected.PUT("/admin/billing/whitelist-groups/:groupId", h.adminUpdateWhitelistGroup)
+		authProtected.POST("/admin/billing/whitelist-groups/:groupId/members", h.adminAddWhitelistGroupMember)
+		authProtected.DELETE("/admin/billing/whitelist-groups/:groupId/members/:userId", h.adminRemoveWhitelistGroupMember)
+		// Manual dunning recovery (billing P1.5): clear arrears + lift suspension.
+		authProtected.POST("/admin/billing/accounts/:accountUUID/clear-arrears", h.adminClearArrears)
+		// Operations console (ops P0). Every write here records an audit entry
+		// with a mandatory reason; see api/audit.go.
+		authProtected.GET("/admin/billing/overview", h.adminBillingOverview)
+		authProtected.GET("/admin/billing/ledger", h.adminBillingLedger)
+		authProtected.GET("/admin/billing/reconciliation", h.adminBillingReconciliation)
+		authProtected.GET("/admin/billing/accounts", h.listUsers)
+		authProtected.GET("/admin/billing/accounts/:accountUUID", h.adminGetBillingAccount)
+		authProtected.POST("/admin/billing/accounts/:accountUUID/reconcile-subscriptions", h.adminReconcileAccountSubscriptions)
+		authProtected.POST("/admin/billing/accounts/:accountUUID/plan", h.adminAssignPlan)
+		authProtected.PUT("/admin/users/:userId/plan-group", h.adminAssignPlanGroup)
+		authProtected.PUT("/admin/users/plan-groups/batch", h.adminAssignPlanGroupsBatch)
+		authProtected.GET("/admin/users/subscription-records", h.adminListSubscriptionRecords)
+		authProtected.POST("/admin/billing/accounts/:accountUUID/quota", h.adminAdjustQuota)
+		authProtected.POST("/admin/billing/accounts/:accountUUID/reset-monthly-usage", h.adminResetMonthlyUsage)
+		authProtected.POST("/admin/billing/accounts/:accountUUID/balance", h.adminAdjustBalance)
+	}
 	authProtected.GET("/admin/audit", h.adminListAuditLogs)
 
 	// Backward-compatible auth-scoped admin routes consumed by the dashboard BFF.
@@ -832,11 +846,13 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		r.POST("/api/observability/internal/xconnect/identity", xconnectObservabilitySearchAuth(), h.resolveXConnectTelemetryIdentity)
 	}
 
-	r.POST("/api/billing/stripe/webhook", h.stripeWebhook)
-	r.POST("/api/billing/stripe/webhook/:profile", h.stripeWebhookByProfile)
-	r.GET("/api/referrals/campaign", h.publicReferralCampaign)
-	// Public plan catalog for the pricing page (billing P1).
-	r.GET("/api/billing/plans", h.listPublicBillingPlans)
+	if !h.disableLegacyBillingRoutes {
+		r.POST("/api/billing/stripe/webhook", h.stripeWebhook)
+		r.POST("/api/billing/stripe/webhook/:profile", h.stripeWebhookByProfile)
+		r.GET("/api/referrals/campaign", h.publicReferralCampaign)
+		// Public plan catalog for the pricing page (billing P1).
+		r.GET("/api/billing/plans", h.listPublicBillingPlans)
+	}
 	internalGroup.Use(auth.InternalAuthMiddleware())
 	internalGroup.GET("/public-overview", h.internalPublicOverview)
 	internalGroup.GET("/sandbox/guest", h.internalSandboxGuest)
@@ -876,13 +892,17 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		agentServerGroup.POST("/status", h.reportAgentStatus)
 	}
 
-	r.POST("/api/billing/apple/notifications", h.appleNotification)
+	if !h.disableLegacyBillingRoutes {
+		r.POST("/api/billing/apple/notifications", h.appleNotification)
+	}
 	accountGroup := r.Group("/api/account")
-	accountGroup.GET("/apple/catalog", h.appleCatalog)
-	accountGroup.POST("/apple/sync", h.appleSync)
+	if !h.disableLegacyBillingRoutes {
+		accountGroup.GET("/apple/catalog", h.appleCatalog)
+		accountGroup.POST("/apple/sync", h.appleSync)
+		accountGroup.GET("/billing/summary", h.accountBillingSummary)
+	}
 	accountGroup.GET("/usage/summary", h.accountUsageSummary)
 	accountGroup.GET("/usage/buckets", h.accountUsageBuckets)
-	accountGroup.GET("/billing/summary", h.accountBillingSummary)
 	accountGroup.GET("/policy", h.accountPolicy)
 	accountGroup.GET("/service-readiness", h.serviceReadiness)
 
@@ -891,6 +911,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		agentGroup := r.Group("/api/agent")
 		agentGroup.GET("/nodes", h.listAgentNodes)
 	}
+
+	h.registerCoreV1Routes(r)
 
 	h.startEmailWorker()
 }
