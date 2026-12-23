@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const FullBusinessVersion = 2026122301
+const FullBusinessVersion = 2026122302
 const FullBusinessBillingSHA256 = "a7133f3ef2ea9013a055cfd1442a7488d2b837f289e0f5d9b61624d4fde9bc53"
 const fullBusinessBatch = 1000
 
@@ -115,7 +115,7 @@ type CoreUsersDiff struct {
 
 func fullBusinessContract() (map[string]businessTable, []string, error) {
 	var tables map[string]businessTable
-	if json.Unmarshal(fullBusinessContractJSON, &tables) != nil || len(tables) != 81 {
+	if json.Unmarshal(fullBusinessContractJSON, &tables) != nil || len(tables) != 84 {
 		return nil, nil, errors.New("invalid compiled full-business catalog")
 	}
 	_, manifest, err := schema.NativeArtifact()
@@ -175,6 +175,9 @@ func businessColumnList(names []string) string {
 }
 
 var optionalBusinessTables = map[string]bool{
+	"core_entitlement_decisions":         true,
+	"core_idempotency_keys":              true,
+	"core_usage_events":                  true,
 	"overlay_network_members":            true,
 	"overlay_device_telemetry":           true,
 	"mfa_reset_requests":                 true,
@@ -692,6 +695,21 @@ func absentEmailManagementSlack(table string, column businessColumn) bool {
 	return false
 }
 
+// Nullable Core API v1 audit columns introduced by 2026122302. Older sources
+// lacking them retain native NULL defaults without altering legacy rows.
+func absentCoreAuditColumns(table string, column businessColumn) bool {
+	if table != "audit_logs" || !column.Nullable {
+		return false
+	}
+	switch column.Name {
+	case "event_id", "tenant_id", "product_id", "actor_id", "source", "request_id":
+		return column.Type == "text"
+	case "occurred_at":
+		return column.Type == "timestamp with time zone"
+	}
+	return false
+}
+
 func absentNativeUserMetadata(c businessColumn) bool {
 	switch c.Name {
 	case "subscription_valid_from", "subscription_valid_until", "last_active_at", "archived_at":
@@ -734,7 +752,8 @@ func validateBusinessSourceColumns(name string, source []ColumnDefinition, targe
 	}
 	for key, column := range expected {
 		if absentBlacklistUUID(name, column) || absentProxyPauseProvenance(name, column) ||
-			absentEmailOnboardingAutomation(name, column) || absentEmailManagementSlack(name, column) {
+			absentEmailOnboardingAutomation(name, column) || absentEmailManagementSlack(name, column) ||
+			absentCoreAuditColumns(name, column) {
 			continue
 		}
 		if name == "finance_invoices" && absentNativeInvoicePeriod(column) && absentNativeInvoicePeriod(expected["service_period_start"]) && absentNativeInvoicePeriod(expected["service_period_end"]) {
@@ -895,6 +914,10 @@ func projectBusinessRow(name string, row rawRow, source []ColumnDefinition, tabl
 				} else {
 					row[c.Name] = json.RawMessage(`""`)
 				}
+				continue
+			}
+			if absentCoreAuditColumns(name, c) {
+				row[c.Name] = json.RawMessage("null")
 				continue
 			}
 			if absentBlacklistUUID(name, c) {

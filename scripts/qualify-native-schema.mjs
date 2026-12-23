@@ -21,7 +21,7 @@ const tables = query(`SELECT json_agg(tablename ORDER BY tablename) FROM pg_tabl
  WHERE schemaname='public' AND tablename NOT IN ('schema_migrations','accounts_controlled_migration_history')`);
 const old = JSON.parse(readFileSync('sql/init/accounts-native.manifest.json', 'utf8'));
 // Explicitly reviewed table additions for the configurable referral campaign.
-const expected = [...new Set([...old.business_tables, 'referral_campaign_revisions',
+const expected = [...new Set([...old.business_tables, 'core_entitlement_decisions', 'core_idempotency_keys', 'core_usage_events', 'referral_campaign_revisions',
   'referral_reward_campaign_snapshots', 'referral_verified_invoices', 'mfa_reset_requests', 'overlay_device_telemetry', 'overlay_network_members'])].sort();
 if (JSON.stringify(tables) !== JSON.stringify(expected)) throw new Error('unreviewed fixture table scope');
 let dump = execFileSync(`${bin}/pg_dump`, ['--schema-only', '--schema=public', '--no-owner', '--no-privileges',

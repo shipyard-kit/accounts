@@ -199,3 +199,92 @@ func TestDisableLegacyTaskSessionRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestDisableLegacyBillingRoutesToggle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	legacyBillingRoutes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/billing/plans"},
+		{http.MethodGet, "/api/referrals/campaign"},
+		{http.MethodPost, "/api/billing/stripe/webhook"},
+		{http.MethodPost, "/api/billing/apple/notifications"},
+		{http.MethodGet, "/api/account/apple/catalog"},
+		{http.MethodPost, "/api/account/apple/sync"},
+		{http.MethodGet, "/api/account/billing/summary"},
+		{http.MethodGet, "/api/auth/subscriptions"},
+		{http.MethodPost, "/api/auth/stripe/checkout"},
+		{http.MethodGet, "/api/auth/referrals"},
+		{http.MethodGet, "/api/auth/admin/billing/plans"},
+		{http.MethodGet, "/api/auth/admin/billing/overview"},
+		{http.MethodPut, "/api/auth/admin/users/u1/plan-group"},
+		{http.MethodGet, "/api/auth/admin/users/subscription-records"},
+	}
+
+	// Case 1: default (enabled, disableLegacyBillingRoutes=false) -> legacy billing routes registered.
+	rEnabled := gin.New()
+	st1 := store.NewMemoryStore()
+	tokens1 := auth.NewTokenService(auth.TokenConfig{
+		PublicToken:   "public-token",
+		AccessSecret:  "access-secret",
+		RefreshSecret: "refresh-secret",
+		AccessExpiry:  time.Hour,
+		RefreshExpiry: 24 * time.Hour,
+		Store:         st1,
+	})
+	RegisterRoutes(rEnabled, WithStore(st1), WithTokenService(tokens1), WithDisableLegacyBillingRoutes(false))
+
+	for _, tc := range legacyBillingRoutes {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		rEnabled.ServeHTTP(w, req)
+		if w.Code == http.StatusNotFound {
+			t.Fatalf("enabled: %s %s = 404, expected legacy billing route to be registered", tc.method, tc.path)
+		}
+	}
+
+	// Case 2: disabled (disableLegacyBillingRoutes=true) -> legacy billing routes return 404,
+	// while JWKS, auth, and Core API v1 routes stay registered.
+	rDisabled := gin.New()
+	st2 := store.NewMemoryStore()
+	tokens2 := auth.NewTokenService(auth.TokenConfig{
+		PublicToken:   "public-token",
+		AccessSecret:  "access-secret",
+		RefreshSecret: "refresh-secret",
+		AccessExpiry:  time.Hour,
+		RefreshExpiry: 24 * time.Hour,
+		Store:         st2,
+	})
+	RegisterRoutes(rDisabled, WithStore(st2), WithTokenService(tokens2), WithDisableLegacyBillingRoutes(true))
+
+	for _, tc := range legacyBillingRoutes {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		rDisabled.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("disabled: %s %s = %d, want 404", tc.method, tc.path, w.Code)
+		}
+	}
+
+	// JWKS stays 200.
+	w := httptest.NewRecorder()
+	rDisabled.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("disabled: GET /.well-known/jwks.json = %d, want 200", w.Code)
+	}
+	// Auth route stays registered (returns 400/401/200, never 404).
+	w = httptest.NewRecorder()
+	rDisabled.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/auth/registration-policy", nil))
+	if w.Code == http.StatusNotFound {
+		t.Fatalf("disabled: GET /api/auth/registration-policy returned 404")
+	}
+	// Core API v1 route stays registered (returns 401 without bearer token, never 404).
+	w = httptest.NewRecorder()
+	rDisabled.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/tenants/t1/entitlements", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled: GET /v1/tenants/t1/entitlements = %d, want 401 (registered)", w.Code)
+	}
+}

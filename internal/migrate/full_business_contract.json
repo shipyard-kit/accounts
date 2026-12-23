@@ -173,9 +173,61 @@
       {"generated": false,"name": "action","nullable": false,"type": "text"},
       {"generated": false,"name": "actor_uuid","nullable": true,"type": "uuid"},
       {"generated": false,"name": "details","nullable": false,"type": "jsonb"},
-      {"generated": false,"name": "created_at","nullable": false,"type": "timestamp with time zone"}
+      {"generated": false,"name": "created_at","nullable": false,"type": "timestamp with time zone"},
+      {"generated": false,"name": "event_id","nullable": true,"type": "text"},
+      {"generated": false,"name": "tenant_id","nullable": true,"type": "text"},
+      {"generated": false,"name": "product_id","nullable": true,"type": "text"},
+      {"generated": false,"name": "actor_id","nullable": true,"type": "text"},
+      {"generated": false,"name": "source","nullable": true,"type": "text"},
+      {"generated": false,"name": "request_id","nullable": true,"type": "text"},
+      {"generated": false,"name": "occurred_at","nullable": true,"type": "timestamp with time zone"}
     ],
     "primary_key": ["uuid"],
+    "foreign_keys": []
+  },
+  "core_entitlement_decisions": {
+    "columns": [
+      {"generated": false,"name": "tenant_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "product_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "status","nullable": false,"type": "text"},
+      {"generated": false,"name": "allowed_actions","nullable": false,"type": "jsonb"},
+      {"generated": false,"name": "quotas","nullable": false,"type": "jsonb"},
+      {"generated": false,"name": "valid_until","nullable": true,"type": "timestamp with time zone"},
+      {"generated": false,"name": "source","nullable": false,"type": "text"},
+      {"generated": false,"name": "decision_version","nullable": false,"type": "bigint"},
+      {"generated": false,"name": "updated_at","nullable": false,"type": "timestamp with time zone"}
+    ],
+    "primary_key": ["tenant_id","product_id"],
+    "foreign_keys": []
+  },
+  "core_idempotency_keys": {
+    "columns": [
+      {"generated": false,"name": "tenant_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "operation","nullable": false,"type": "text"},
+      {"generated": false,"name": "idempotency_key","nullable": false,"type": "text"},
+      {"generated": false,"name": "payload_digest","nullable": false,"type": "text"},
+      {"generated": false,"name": "status_code","nullable": false,"type": "integer"},
+      {"generated": false,"name": "response_body","nullable": false,"type": "jsonb"},
+      {"generated": false,"name": "created_at","nullable": false,"type": "timestamp with time zone"}
+    ],
+    "primary_key": ["tenant_id","operation","idempotency_key"],
+    "foreign_keys": []
+  },
+  "core_usage_events": {
+    "columns": [
+      {"generated": false,"name": "tenant_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "product_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "event_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "actor_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "source","nullable": false,"type": "text"},
+      {"generated": false,"name": "unit","nullable": false,"type": "text"},
+      {"generated": false,"name": "quantity","nullable": false,"type": "double precision"},
+      {"generated": false,"name": "occurred_at","nullable": false,"type": "timestamp with time zone"},
+      {"generated": false,"name": "request_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "dimensions","nullable": false,"type": "jsonb"},
+      {"generated": false,"name": "recorded_at","nullable": false,"type": "timestamp with time zone"}
+    ],
+    "primary_key": ["tenant_id","product_id","event_id"],
     "foreign_keys": []
   },
   "billing_ledger": {

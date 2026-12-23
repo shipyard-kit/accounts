@@ -8,6 +8,7 @@ import (
 
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -26,6 +27,9 @@ const auditReasonMaxLen = 500
 // recordAudit writes one audit entry. Unlike publishBillingEvent it returns
 // the error instead of only logging it: an unrecorded change to money or
 // entitlements is not an acceptable outcome, so callers fail the request.
+// Optional Core API v1 fields (event_id, tenant_id, product_id, actor_id,
+// source, request_id, occurred_at) are extracted automatically when present
+// in details so existing callers remain source-compatible.
 func (h *handler) recordAudit(ctx context.Context, actorUUID, action string, details map[string]any) error {
 	if details == nil {
 		details = map[string]any{}
@@ -35,8 +39,51 @@ func (h *handler) recordAudit(ctx context.Context, actorUUID, action string, det
 		ActorUUID: strings.TrimSpace(actorUUID),
 		Details:   details,
 	}
+	if v, ok := details["event_id"].(string); ok {
+		entry.EventID = strings.TrimSpace(v)
+	}
+	if v, ok := details["tenant_id"].(string); ok {
+		entry.TenantID = strings.TrimSpace(v)
+	}
+	if v, ok := details["product_id"].(string); ok {
+		entry.ProductID = strings.TrimSpace(v)
+	}
+	if v, ok := details["actor_id"].(string); ok {
+		entry.ActorID = strings.TrimSpace(v)
+	} else if entry.ActorUUID != "" {
+		entry.ActorID = entry.ActorUUID
+	}
+	if v, ok := details["source"].(string); ok {
+		entry.Source = strings.TrimSpace(v)
+	}
+	if v, ok := details["request_id"].(string); ok {
+		entry.RequestID = strings.TrimSpace(v)
+	}
+	if t, ok := details["occurred_at"].(time.Time); ok && !t.IsZero() {
+		utc := t.UTC()
+		entry.OccurredAt = &utc
+	} else if s, ok := details["occurred_at"].(string); ok {
+		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s)); err == nil {
+			utc := parsed.UTC()
+			entry.OccurredAt = &utc
+		}
+	}
+	return h.recordCoreAudit(ctx, entry)
+}
+
+func (h *handler) recordCoreAudit(ctx context.Context, entry *store.AuditLog) error {
+	if entry == nil {
+		return nil
+	}
+	if entry.Details == nil {
+		entry.Details = map[string]any{}
+	}
+	if entry.OccurredAt == nil {
+		now := time.Now().UTC()
+		entry.OccurredAt = &now
+	}
 	if err := h.store.InsertAuditLog(ctx, entry); err != nil {
-		slog.Error("failed to record audit entry", "err", err, "action", action, "actor", actorUUID)
+		slog.Error("failed to record audit entry", "err", err, "action", entry.Action, "actor", entry.ActorUUID, "tenant_id", entry.TenantID)
 		return err
 	}
 	return nil
@@ -103,6 +150,39 @@ func readAccessOperationReason(c *gin.Context) (string, bool) {
 // permission rather than the write one.
 func (h *handler) adminListAuditLogs(c *gin.Context) {
 	if _, ok := h.requireAdminPermission(c, permissionAdminSettingsRead); !ok {
+		return
+	}
+
+	if cursor := strings.TrimSpace(c.Query("cursor")); cursor != "" {
+		coreStore, ok := h.store.(store.CoreV1Store)
+		if !ok {
+			respondError(c, http.StatusNotImplemented, "cursor_pagination_unsupported", "cursor pagination is not supported by the active store")
+			return
+		}
+		limit := store.CoreAuditDefaultLimit
+		if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil {
+				limit = parsed
+			}
+		}
+		res, err := coreStore.ListCoreAuditEvents(c.Request.Context(), store.CoreAuditListFilter{
+			TenantID:     strings.TrimSpace(c.Query("tenant_id")),
+			ProductID:    strings.TrimSpace(c.Query("product_id")),
+			ActorID:      strings.TrimSpace(c.Query("actor")),
+			ActionPrefix: strings.TrimSpace(c.Query("action")),
+			Cursor:       cursor,
+			Limit:        limit,
+		})
+		if err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_cursor", err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"entries":     res.Items,
+			"items":       res.Items,
+			"next_cursor": res.NextCursor,
+			"has_more":    res.HasMore,
+		})
 		return
 	}
 

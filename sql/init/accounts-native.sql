@@ -411,7 +411,14 @@ CREATE TABLE public.audit_logs (
     action text DEFAULT ''::text NOT NULL,
     actor_uuid uuid,
     details jsonb DEFAULT '{}'::jsonb NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    event_id text,
+    tenant_id text,
+    product_id text,
+    actor_id text,
+    source text,
+    request_id text,
+    occurred_at timestamp with time zone
 );
 
 
@@ -487,6 +494,59 @@ CREATE TABLE public.bridge_credentials (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone
+);
+
+
+--
+-- Name: core_entitlement_decisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.core_entitlement_decisions (
+    tenant_id text NOT NULL,
+    product_id text NOT NULL,
+    status text NOT NULL,
+    allowed_actions jsonb DEFAULT '[]'::jsonb NOT NULL,
+    quotas jsonb DEFAULT '{}'::jsonb NOT NULL,
+    valid_until timestamp with time zone,
+    source text NOT NULL,
+    decision_version bigint NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT core_entitlement_decisions_decision_version_check CHECK ((decision_version >= 1))
+);
+
+
+--
+-- Name: core_idempotency_keys; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.core_idempotency_keys (
+    tenant_id text NOT NULL,
+    operation text NOT NULL,
+    idempotency_key text NOT NULL,
+    payload_digest text NOT NULL,
+    status_code integer NOT NULL,
+    response_body jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: core_usage_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.core_usage_events (
+    tenant_id text NOT NULL,
+    product_id text NOT NULL,
+    event_id text NOT NULL,
+    actor_id text NOT NULL,
+    source text NOT NULL,
+    unit text NOT NULL,
+    quantity double precision NOT NULL,
+    occurred_at timestamp with time zone NOT NULL,
+    request_id text NOT NULL,
+    dimensions jsonb DEFAULT '{}'::jsonb NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT core_usage_events_quantity_check CHECK ((quantity >= (0)::double precision))
 );
 
 
@@ -1959,6 +2019,30 @@ ALTER TABLE ONLY public.bridge_credentials
 
 
 --
+-- Name: core_entitlement_decisions core_entitlement_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.core_entitlement_decisions
+    ADD CONSTRAINT core_entitlement_decisions_pkey PRIMARY KEY (tenant_id, product_id);
+
+
+--
+-- Name: core_idempotency_keys core_idempotency_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.core_idempotency_keys
+    ADD CONSTRAINT core_idempotency_keys_pkey PRIMARY KEY (tenant_id, operation, idempotency_key);
+
+
+--
+-- Name: core_usage_events core_usage_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.core_usage_events
+    ADD CONSTRAINT core_usage_events_pkey PRIMARY KEY (tenant_id, product_id, event_id);
+
+
+--
 -- Name: email_blacklist email_blacklist_email_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2828,6 +2912,34 @@ CREATE INDEX idx_audit_logs_action_created_at ON public.audit_logs USING btree (
 --
 
 CREATE INDEX idx_audit_logs_created_at ON public.audit_logs USING btree (created_at DESC);
+
+
+--
+-- Name: idx_audit_logs_tenant_occurred_uuid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_audit_logs_tenant_occurred_uuid ON public.audit_logs USING btree (tenant_id, occurred_at DESC, uuid DESC) WHERE (tenant_id IS NOT NULL);
+
+
+--
+-- Name: idx_core_idempotency_keys_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_core_idempotency_keys_created_at ON public.core_idempotency_keys USING btree (created_at DESC);
+
+
+--
+-- Name: idx_core_usage_events_tenant_occurred_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_core_usage_events_tenant_occurred_at ON public.core_usage_events USING btree (tenant_id, occurred_at DESC);
+
+
+--
+-- Name: uq_audit_logs_tenant_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_audit_logs_tenant_event_id ON public.audit_logs USING btree (tenant_id, event_id) WHERE ((tenant_id IS NOT NULL) AND (event_id IS NOT NULL));
 
 
 --

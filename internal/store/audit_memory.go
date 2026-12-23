@@ -14,6 +14,10 @@ func cloneAuditLog(entry *AuditLog) *AuditLog {
 		return nil
 	}
 	clone := *entry
+	if entry.OccurredAt != nil {
+		t := entry.OccurredAt.UTC()
+		clone.OccurredAt = &t
+	}
 	if entry.Details != nil {
 		details := make(map[string]any, len(entry.Details))
 		for k, v := range entry.Details {

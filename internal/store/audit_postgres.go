@@ -52,14 +52,28 @@ func insertAuditLog(ctx context.Context, db interface {
 	if trimmed := strings.TrimSpace(entry.ActorUUID); trimmed != "" {
 		actor = trimmed
 	}
+	nullableText := func(v string) any {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+		return nil
+	}
+	var occurred any
+	if entry.OccurredAt != nil && !entry.OccurredAt.IsZero() {
+		occurred = entry.OccurredAt.UTC()
+	}
 
 	const query = `
-		INSERT INTO audit_logs (uuid, action, actor_uuid, details)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO audit_logs
+			(uuid, action, actor_uuid, details, event_id, tenant_id, product_id, actor_id, source, request_id, occurred_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING created_at`
 
-	return db.QueryRowContext(ctx, query, entry.UUID, action, actor, encoded).
-		Scan(&entry.CreatedAt)
+	return db.QueryRowContext(ctx, query,
+		entry.UUID, action, actor, encoded,
+		nullableText(entry.EventID), nullableText(entry.TenantID), nullableText(entry.ProductID),
+		nullableText(entry.ActorID), nullableText(entry.Source), nullableText(entry.RequestID), occurred,
+	).Scan(&entry.CreatedAt)
 }
 
 func (s *postgresStore) ListAuditLogs(ctx context.Context, filter AuditLogFilter) ([]AuditLog, error) {
