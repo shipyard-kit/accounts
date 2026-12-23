@@ -243,8 +243,18 @@ func (s *postgresStore) SummarizeTrafficMinuteBucketsByAccount(ctx context.Conte
 }
 
 func (s *postgresStore) CountTrafficMinuteBuckets(ctx context.Context) (int64, error) {
+	// Use pg_class.reltuples estimate to avoid full-table seq scans on large tables;
+	// fall back to exact COUNT(*) only when statistics have not been populated yet.
 	var count int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_minute_buckets`).Scan(&count); err != nil {
+	err := s.db.QueryRowContext(ctx, `
+		SELECT CASE
+			WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+			ELSE (SELECT COUNT(*) FROM public.traffic_minute_buckets)
+		END
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relname = 'traffic_minute_buckets'`).Scan(&count)
+	if err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -667,6 +677,79 @@ func (s *postgresStore) GetAccountQuotaState(ctx context.Context, accountUUID st
 		state.PeriodEnd = &value
 	}
 	return &state, nil
+}
+
+func (s *postgresStore) ListAccountQuotaStates(ctx context.Context, accountUUIDs []string) (map[string]*AccountQuotaState, error) {
+	result := make(map[string]*AccountQuotaState, len(accountUUIDs))
+	ids := normalizedUniqueIDs(accountUUIDs)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	joined := strings.Join(ids, ",")
+	if _, err := s.projection(ctx).ExecContext(ctx, `
+		SELECT public.expire_account_monthly_usage_reset(q.account_uuid, $2)
+		FROM account_quota_states q
+		WHERE q.account_uuid = ANY(string_to_array($1, ',')::uuid[])
+		  AND q.period_end <= now()
+		  AND EXISTS (
+		      SELECT 1 FROM audit_logs a
+		      WHERE a.action = 'admin.monthly_usage.reset'
+		        AND a.details->>'target_uuid' = q.account_uuid::text
+		        AND (CASE WHEN a.action = 'admin.monthly_usage.reset' THEN (a.details->'after'->>'period_start')::timestamptz END) = q.period_start
+		        AND (CASE WHEN a.action = 'admin.monthly_usage.reset' THEN (a.details->'after'->>'period_end')::timestamptz END) = q.period_end
+		  )
+		ORDER BY q.account_uuid`, joined, DualBucketProGateEnabled()); err != nil {
+		return nil, err
+	}
+
+	rows, err := s.projection(ctx).QueryContext(ctx, `
+		SELECT account_uuid, remaining_included_quota, remaining_high_speed_quota, current_balance, arrears, arrears_since, throttle_state, suspend_state, proxy_access_state, last_rated_bucket_at, period_start, period_end, effective_at, updated_at, operator_paused, quota_exhausted_pause
+		FROM account_quota_states
+		WHERE account_uuid = ANY(string_to_array($1, ',')::uuid[])`, joined)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var state AccountQuotaState
+		var arrearsSince, periodStart, periodEnd sql.NullTime
+		if err := rows.Scan(
+			&state.AccountUUID,
+			&state.RemainingIncludedQuota,
+			&state.RemainingHighSpeedQuota,
+			&state.CurrentBalance,
+			&state.Arrears,
+			&arrearsSince,
+			&state.ThrottleState,
+			&state.SuspendState,
+			&state.ProxyAccessState,
+			&state.LastRatedBucketAt,
+			&periodStart,
+			&periodEnd,
+			&state.EffectiveAt,
+			&state.UpdatedAt,
+			&state.OperatorPaused,
+			&state.QuotaExhaustedPause,
+		); err != nil {
+			return nil, err
+		}
+		if arrearsSince.Valid {
+			value := arrearsSince.Time
+			state.ArrearsSince = &value
+		}
+		if periodStart.Valid {
+			value := periodStart.Time
+			state.PeriodStart = &value
+		}
+		if periodEnd.Valid {
+			value := periodEnd.Time
+			state.PeriodEnd = &value
+		}
+		copyState := state
+		result[state.AccountUUID] = &copyState
+	}
+	return result, rows.Err()
 }
 
 func (s *postgresStore) ListProxyBlockedAccountUUIDs(ctx context.Context) (map[string]bool, error) {

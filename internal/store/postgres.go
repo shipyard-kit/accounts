@@ -1485,6 +1485,99 @@ FROM subscriptions WHERE user_uuid = $1 ORDER BY created_at DESC`
 	return subs, nil
 }
 
+func normalizedUniqueIDs(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := uuid.Parse(trimmed); err != nil {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// ListSubscriptionsByUsers returns subscriptions grouped by user ID in a single query.
+func (s *postgresStore) ListSubscriptionsByUsers(ctx context.Context, userIDs []string) (map[string][]Subscription, error) {
+	result := make(map[string][]Subscription, len(userIDs))
+	ids := normalizedUniqueIDs(userIDs)
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	const query = `SELECT uuid, user_uuid, provider, payment_method, kind, plan_id, external_id, status, payment_qr, meta, created_at, updated_at, cancelled_at
+FROM subscriptions WHERE user_uuid = ANY(string_to_array($1, ',')::uuid[]) ORDER BY user_uuid, created_at DESC`
+
+	rows, err := s.projection(ctx).QueryContext(ctx, query, strings.Join(ids, ","))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			idValue       any
+			userIDValue   any
+			provider      string
+			paymentMethod string
+			kind          string
+			planID        sql.NullString
+			externalID    string
+			status        string
+			paymentQR     sql.NullString
+			metaBytes     []byte
+			createdAt     time.Time
+			updatedAt     time.Time
+			cancelled     sql.NullTime
+		)
+		if err := rows.Scan(&idValue, &userIDValue, &provider, &paymentMethod, &kind, &planID, &externalID, &status, &paymentQR, &metaBytes, &createdAt, &updatedAt, &cancelled); err != nil {
+			return nil, err
+		}
+		identifier, err := formatIdentifier(idValue)
+		if err != nil {
+			return nil, err
+		}
+		userID, err := formatIdentifier(userIDValue)
+		if err != nil {
+			return nil, err
+		}
+		meta, err := decodeSubscriptionMeta(metaBytes)
+		if err != nil {
+			return nil, err
+		}
+		sub := Subscription{
+			ID:            identifier,
+			UserID:        userID,
+			Provider:      provider,
+			PaymentMethod: paymentMethod,
+			PaymentQRCode: paymentQR.String,
+			Kind:          kind,
+			PlanID:        planID.String,
+			ExternalID:    externalID,
+			Status:        status,
+			Meta:          meta,
+			CreatedAt:     createdAt.UTC(),
+			UpdatedAt:     updatedAt.UTC(),
+		}
+		if cancelled.Valid {
+			sub.CancelledAt = &cancelled.Time
+		}
+		result[userID] = append(result[userID], sub)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // CancelSubscription marks the subscription as cancelled.
 func (s *postgresStore) CancelSubscription(ctx context.Context, userID, externalID string, cancelledAt time.Time) (*Subscription, error) {
 	normalizedUserID := strings.TrimSpace(userID)

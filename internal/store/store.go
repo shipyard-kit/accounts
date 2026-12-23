@@ -937,6 +937,13 @@ type CompactTrafficBucketsStore interface {
 	ListCompactTrafficMinuteBucketsByAccount(ctx context.Context, accountUUID string, start, end time.Time, minutePrecisionAfter time.Time) ([]TrafficMinuteBucket, error)
 }
 
+// AdminUserBatchStore is optionally implemented by stores that batch-load quota
+// states and subscriptions for admin user listing without N+1 queries.
+type AdminUserBatchStore interface {
+	ListAccountQuotaStates(ctx context.Context, accountUUIDs []string) (map[string]*AccountQuotaState, error)
+	ListSubscriptionsByUsers(ctx context.Context, userIDs []string) (map[string][]Subscription, error)
+}
+
 // Domain level errors returned by the store implementation.
 var (
 	ErrEmailExists  = errors.New("email already exists")
