@@ -34,7 +34,7 @@
     },
     {
       "path": "internal/overlay/repository.go",
-      "sha256": "5814af89eed994d12c2b2aeee68cc6b180b92ef6309bbdd46684460deb72156f"
+      "sha256": "aa7f2c6479905904a444e57e6d737cfee7430430066d7014523148056e99fdc5"
     },
     {
       "path": "internal/tasksession/postgres_schema.go",
