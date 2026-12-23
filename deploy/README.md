@@ -6,14 +6,14 @@ This directory contains the deployment configurations and procedures for the Acc
 
 ### 1. Production Environment
 - **Service Name**: `accounts-svc-plus`
-- **Repository**: [https://github.com/cloud-neutral-toolkit/accounts.svc.plus.git](https://github.com/cloud-neutral-toolkit/accounts.svc.plus.git)
+- **Repository**: [https://github.com/shipyard-kit/accounts.git](https://github.com/shipyard-kit/accounts.git)
 - **Branch**: `release/v0.1`
 - **Configuration File**: `deploy/gcp/cloud-run/prod-service.yaml`
 - **Deployment Status**: [Production URL](https://accounts-svc-plus-266500572462.asia-northeast1.run.app)
 
 ### 2. Preview Environment
 - **Service Name**: `preview-accounts-svc-plus`
-- **Repository**: [https://github.com/cloud-neutral-toolkit/accounts.svc.plus.git](https://github.com/cloud-neutral-toolkit/accounts.svc.plus.git)
+- **Repository**: [https://github.com/shipyard-kit/accounts.git](https://github.com/shipyard-kit/accounts.git)
 - **Branch**: `main`
 - **Configuration File**: `deploy/gcp/cloud-run/preview-service.yaml`
 - **Deployment Status**: [Preview URL](https://preview-accounts-svc-plus-266500572462.asia-northeast1.run.app)

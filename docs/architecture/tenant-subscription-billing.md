@@ -256,6 +256,6 @@ Stripe 不保证事件到达顺序且可能重复投递；Webhook 应保留原�
 - [本地财务增量迁移](../../sql/migrations/2026092801_local_finance_ledger.up.sql)：Invoice/Payment/Refund、操作事件、RLS、不可变及金额约束；[升级测试](../../sql/migrations/tests/local_finance_ledger_upgrade_test.sql)。
 - [业务数据类型](../../internal/store/store.go) 和 [套餐模型](../../internal/store/billing.go)。
 - [退款实现](../../api/billing_refund.go) 与 [Stripe 实现](../../api/stripe.go)。
-- [套餐目录参考](../../../content-service/roadmap/feature-subscription-billing-operations/01-plan-catalog.md)：相邻仓库的设计输入，部分产品政策已被当前要求取代；GitHub 跨仓库阅读使用 [content-service 原文](https://github.com/ai-workspace-services/content-service/blob/main/roadmap/feature-subscription-billing-operations/01-plan-catalog.md)。
+- [套餐目录参考](../../../content-service/roadmap/feature-subscription-billing-operations/01-plan-catalog.md)：相邻仓库的设计输入，部分产品政策已被当前要求取代；GitHub 跨仓库阅读使用 [content-service 原文](https://github.com/shipyard-kit/content-service/blob/main/roadmap/feature-subscription-billing-operations/01-plan-catalog.md)。
 
 本文的新表、字段、Provider 接口及工作流均是实施设计；实际代码、数据库版本和部署状态必须在后续 PR/UAT 中分别验证。

@@ -8,13 +8,13 @@ Usage:
 
 Examples:
   # Remote install (process mode):
-  # curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/<repo>/main/scripts/setup.sh?$(date +%s)" | bash -s -- <repo> --mode process --deploy
+  # curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/<repo>/main/scripts/setup.sh?$(date +%s)" | bash -s -- <repo> --mode process --deploy
   #
   # Remote install (docker mode):
-  # curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/<repo>/main/scripts/setup.sh?$(date +%s)" | bash -s -- <repo> --mode docker --deploy
+  # curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/<repo>/main/scripts/setup.sh?$(date +%s)" | bash -s -- <repo> --mode docker --deploy
   #
   # Remote install (Cloud Run mode):
-  # curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/<repo>/main/scripts/setup.sh?$(date +%s)" | bash -s -- <repo> --mode cloudrun
+  # curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/<repo>/main/scripts/setup.sh?$(date +%s)" | bash -s -- <repo> --mode cloudrun
   #
   # Local:
   # bash scripts/setup.sh <repo> --mode process
@@ -79,7 +79,7 @@ done
 MODE="$(normalize_mode "$MODE")"
 
 if [[ -z "${REPO_URL}" ]]; then
-  REPO_URL="https://github.com/cloud-neutral-toolkit/${NAME}.git"
+  REPO_URL="https://github.com/shipyard-kit/${NAME}.git"
 fi
 
 need_cmd git

@@ -111,8 +111,8 @@ vault write auth/jwt/role/github-actions-accounts - <<'EOF'
   "bound_audiences": ["vault"],
   "bound_claims_type": "glob",
   "bound_claims": {
-    "repository": "ai-workspace-services/accounts",
-    "sub": "repo:ai-workspace-services/accounts:*"
+    "repository": "shipyard-kit/accounts",
+    "sub": "repo:shipyard-kit/accounts:*"
   },
   "token_policies": ["github-actions-accounts"],
   "token_ttl": "20m",
@@ -190,21 +190,21 @@ CI 通过只表示数据库初始化、运行时角色控制、业务数据迁�
 ### 一键初始化 (Setup Script)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode process --deploy
 ```
 
 Docker 部署模式：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode docker --deploy
 ```
 
 Cloud Run 部署模式：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode cloudrun
 ```
 
