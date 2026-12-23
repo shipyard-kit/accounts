@@ -6,7 +6,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 --
 
 
--- Dumped from database version 17.11 (Debian 17.11-1.pgdg13+2)
+-- Dumped from database version 17.11 (Homebrew)
 -- Dumped by pg_dump version 17.11 (Homebrew)
 
 SET idle_in_transaction_session_timeout = 0;
@@ -2922,27 +2922,6 @@ CREATE INDEX idx_audit_logs_tenant_occurred_uuid ON public.audit_logs USING btre
 
 
 --
--- Name: idx_core_idempotency_keys_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_core_idempotency_keys_created_at ON public.core_idempotency_keys USING btree (created_at DESC);
-
-
---
--- Name: idx_core_usage_events_tenant_occurred_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_core_usage_events_tenant_occurred_at ON public.core_usage_events USING btree (tenant_id, occurred_at DESC);
-
-
---
--- Name: uq_audit_logs_tenant_event_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX uq_audit_logs_tenant_event_id ON public.audit_logs USING btree (tenant_id, event_id) WHERE ((tenant_id IS NOT NULL) AND (event_id IS NOT NULL));
-
-
---
 -- Name: idx_billing_ledger_account_created; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2954,6 +2933,20 @@ CREATE INDEX idx_billing_ledger_account_created ON public.billing_ledger USING b
 --
 
 CREATE INDEX idx_billing_ledger_wallet_usd_account ON public.billing_ledger USING btree (account_uuid) INCLUDE (amount_delta) WHERE (entry_type = 'wallet_usd'::text);
+
+
+--
+-- Name: idx_core_idempotency_keys_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_core_idempotency_keys_created_at ON public.core_idempotency_keys USING btree (created_at DESC);
+
+
+--
+-- Name: idx_core_usage_events_tenant_occurred_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_core_usage_events_tenant_occurred_at ON public.core_usage_events USING btree (tenant_id, occurred_at DESC);
 
 
 --
@@ -3570,6 +3563,13 @@ CREATE INDEX subscription_lifecycle_due_idx ON public.subscription_lifecycle_sta
 --
 
 CREATE INDEX subscription_records_validity_idx ON public.subscription_records USING btree (valid_until);
+
+
+--
+-- Name: uq_audit_logs_tenant_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_audit_logs_tenant_event_id ON public.audit_logs USING btree (tenant_id, event_id) WHERE ((tenant_id IS NOT NULL) AND (event_id IS NOT NULL));
 
 
 --

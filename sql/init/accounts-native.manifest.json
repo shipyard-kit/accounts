@@ -1,7 +1,7 @@
 {
   "format": 1,
   "migration_version": 2026122302,
-  "schema_sha256": "6033e30696ca141cdb4b1e3c4c64a228a562b9590a07d8fc62003a54e14a33f6",
+  "schema_sha256": "6f4c878f132954d89038fa7cf167f0d285435f30cd74061069d5e23d9b97b986",
   "business_table_count": 83,
   "source_files": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "path": "internal/overlay/repository.go",
-      "sha256": "5814af89eed994d12c2b2aeee68cc6b180b92ef6309bbdd46684460deb72156f"
+      "sha256": "aa7f2c6479905904a444e57e6d737cfee7430430066d7014523148056e99fdc5"
     },
     {
       "path": "internal/tasksession/postgres_schema.go",
