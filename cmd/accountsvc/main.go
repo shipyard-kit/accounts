@@ -36,7 +36,6 @@ import (
 	"account/internal/migrate"
 	"account/internal/model"
 	"account/internal/observability"
-	"account/internal/overlay"
 	"account/internal/service"
 	"account/internal/store"
 	"account/internal/tasksession"
@@ -1146,21 +1145,6 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	service.SetDB(gormDB)
 	logger.Info("legacy overlay control-plane routes removed; served by xconnect-controller")
 
-	cleanupCtx, stopSessionCleanup := context.WithCancel(ctx)
-	defer stopSessionCleanup()
-	if overlaySvc, overlayErr := overlay.NewService(gormDB, overlay.Config{SchemaManaged: true}); overlayErr != nil {
-		logger.Warn("overlay enrollment session cleanup disabled", "err", overlayErr)
-	} else {
-		overlaySvc.StartSessionCleanup(cleanupCtx, overlay.DefaultSessionCleanupInterval, overlay.DefaultEnrollmentRetention, func(deleted int64, cleanupErr error) {
-			if cleanupErr != nil {
-				logger.Warn("overlay enrollment session cleanup failed", "err", cleanupErr)
-				return
-			}
-			if deleted > 0 {
-				logger.Info("pruned expired overlay enrollment sessions", "deleted", deleted)
-			}
-		})
-	}
 
 	if !cfg.DatabaseRuntime.Managed() {
 		// The root-account check below reads public.users. Bootstrap the core
