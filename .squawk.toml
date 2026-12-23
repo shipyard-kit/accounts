@@ -1,14 +1,18 @@
 # Analyze-only Squawk configuration for incremental PostgreSQL `*.up.sql` migrations in `shipyard-kit/accounts`.
 #
-# Scope policy:
-# - Run strictly against NEW / incremental `*.up.sql` migration files (e.g. via git diff).
-# - NEVER run against historical applied migrations, `sql/migrations/tests/`, or `sql/init/`.
-# - Advisory/report-only in weekly audits; enforce as PR warning/gate on new DDL only.
+# Baseline freeze policy (cutoff: 2026122301):
+# - Historical applied migrations (`<= 2026122301`) are IMMUTABLE. Do NOT edit or reformat them
+#   (changing them invalidates `sql/init/accounts-native.manifest.json` SHA-256 checksums and risks
+#   migration-runner checksum mismatches).
+# - Ratchet ceiling for historical debt: `sqlfluff_violations <= 584`, `squawk_violations <= 142`.
+# - New incremental `sql/migrations/*.up.sql` files (`> 2026122301`) are gated via PR diff-only check.
+# - `internal/migrate/controlled.go` wraps each migration inside an implicit `conn.Begin(ctx)` transaction,
+#   so `assume_in_transaction = true` matches runtime semantics: NEW migrations must omit explicit BEGIN/COMMIT.
 #
 # Example invocation:
 #   squawk --config .squawk.toml --reporter json sql/migrations/<new_migration>.up.sql
 
-pg-version = "16.0"
+pg-version = "17.0"
 
 # Do not exclude any high-risk lock / rewrite rules by default.
 # Add an entry here only with an inline ADR/reason when zero-downtime is not required.
@@ -44,5 +48,5 @@ excluded_rules = []
 #   SET lock_timeout = '2s';
 #   SET statement_timeout = '30s';
 
-# Assume all files passed via CLI are incremental `*.up.sql` files unless noted.
+# Matches `internal/migrate/controlled.go` which executes each migration inside a single transaction.
 assume_in_transaction = true
