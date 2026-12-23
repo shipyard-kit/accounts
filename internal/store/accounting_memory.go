@@ -262,6 +262,51 @@ func (s *memoryStore) CountTrafficMinuteBuckets(ctx context.Context) (int64, err
 	return int64(len(s.trafficMinuteBuckets)), nil
 }
 
+func (s *memoryStore) ListAccountQuotaStates(ctx context.Context, accountUUIDs []string) (map[string]*AccountQuotaState, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make(map[string]*AccountQuotaState, len(accountUUIDs))
+	for _, rawID := range accountUUIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if state := s.accountQuotaStates[id]; state != nil {
+			result[id] = cloneQuotaState(state)
+		}
+	}
+	return result, nil
+}
+
+func (s *memoryStore) ListSubscriptionsByUsers(ctx context.Context, userIDs []string) (map[string][]Subscription, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make(map[string][]Subscription, len(userIDs))
+	for _, rawID := range userIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		userSubs := s.subscriptions[id]
+		if len(userSubs) == 0 {
+			continue
+		}
+		subs := make([]Subscription, 0, len(userSubs))
+		for _, sub := range userSubs {
+			if sub != nil {
+				subs = append(subs, *cloneSubscription(sub))
+			}
+		}
+		sort.Slice(subs, func(i, j int) bool {
+			return subs[i].CreatedAt.After(subs[j].CreatedAt)
+		})
+		result[id] = subs
+	}
+	return result, nil
+}
+
 func (s *memoryStore) ListCompactTrafficMinuteBucketsByAccount(ctx context.Context, accountUUID string, start, end time.Time, minutePrecisionAfter time.Time) ([]TrafficMinuteBucket, error) {
 	_ = ctx
 	s.mu.RLock()

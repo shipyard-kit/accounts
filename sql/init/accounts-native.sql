@@ -55,45 +55,104 @@ CREATE FUNCTION public.expire_account_monthly_usage_reset(target uuid, dual_buck
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM public.account_quota_states WHERE account_uuid = target AND period_end <= now()) THEN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.account_quota_states q
+        WHERE q.account_uuid = target
+          AND q.period_end <= now()
+          AND EXISTS (
+              SELECT 1
+              FROM public.audit_logs a
+              WHERE a.action = 'admin.monthly_usage.reset'
+                AND a.details->>'target_uuid' = target::text
+                AND (
+                    CASE
+                        WHEN a.action = 'admin.monthly_usage.reset'
+                            THEN (a.details->'after'->>'period_start')::timestamptz
+                    END
+                ) = q.period_start
+                AND (
+                    CASE
+                        WHEN a.action = 'admin.monthly_usage.reset'
+                            THEN (a.details->'after'->>'period_end')::timestamptz
+                    END
+                ) = q.period_end
+          )
+    ) THEN
         RETURN;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(target::text, 0));
     WITH bounds AS (
-        SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start_at,
-               (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC' AS end_at
+        SELECT
+            date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start_at,
+            (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC' AS end_at
     ), usage AS (
-        SELECT COALESCE(SUM(GREATEST(total_bytes, 0)) FILTER
-                   (WHERE NOT dual_bucket OR routing_pool <> 'Pro-EC2-Pool'), 0) AS included,
-               COALESCE(SUM(GREATEST(total_bytes, 0)) FILTER
-                   (WHERE dual_bucket AND routing_pool = 'Pro-EC2-Pool'), 0) AS high_speed
+        SELECT
+            COALESCE(
+                SUM(GREATEST(total_bytes, 0)) FILTER (
+                    WHERE NOT dual_bucket OR routing_pool != 'Pro-EC2-Pool'
+                ),
+                0
+            ) AS included,
+            COALESCE(
+                SUM(GREATEST(total_bytes, 0)) FILTER (
+                    WHERE dual_bucket AND routing_pool = 'Pro-EC2-Pool'
+                ),
+                0
+            ) AS high_speed
         FROM public.traffic_minute_buckets b, bounds
-        WHERE b.account_uuid = target AND b.rating_status <> 'exempt'
-          AND b.bucket_start >= bounds.start_at AND b.bucket_start < bounds.end_at
+        WHERE b.account_uuid = target
+          AND b.rating_status != 'exempt'
+          AND b.bucket_start >= bounds.start_at
+          AND b.bucket_start < bounds.end_at
     ), allowance AS (
-        SELECT GREATEST(0, p.included_quota_bytes - usage.included) AS included,
-               GREATEST(0, p.high_speed_quota_bytes - usage.high_speed) AS high_speed,
-               p.package_name
-        FROM public.account_billing_profiles p, usage WHERE p.account_uuid = target
+        SELECT
+            GREATEST(0, p.included_quota_bytes - usage.included) AS included,
+            GREATEST(0, p.high_speed_quota_bytes - usage.high_speed) AS high_speed,
+            p.package_name
+        FROM public.account_billing_profiles p, usage
+        WHERE p.account_uuid = target
     )
-    UPDATE public.account_quota_states q SET
+    UPDATE public.account_quota_states q
+    SET
         remaining_included_quota = allowance.included,
         remaining_high_speed_quota = allowance.high_speed,
-        proxy_access_state = CASE WHEN q.quota_exhausted_pause AND lower(trim(allowance.package_name)) <> 'paused'
-            AND (allowance.included > 0 OR (dual_bucket AND allowance.high_speed > 0))
-            THEN 'active' ELSE q.proxy_access_state END,
-        quota_exhausted_pause = q.quota_exhausted_pause AND
-            (lower(trim(allowance.package_name)) = 'paused'
-                OR (allowance.included <= 0 AND (NOT dual_bucket OR allowance.high_speed <= 0))),
-        period_start = bounds.start_at, period_end = bounds.end_at, effective_at = now(), updated_at = now()
+        proxy_access_state = CASE
+            WHEN q.quota_exhausted_pause
+                AND lower(trim(allowance.package_name)) != 'paused'
+                AND (allowance.included > 0 OR (dual_bucket AND allowance.high_speed > 0))
+                THEN 'active'
+            ELSE q.proxy_access_state
+        END,
+        quota_exhausted_pause = q.quota_exhausted_pause AND (
+            lower(trim(allowance.package_name)) = 'paused'
+            OR (allowance.included <= 0 AND (NOT dual_bucket OR allowance.high_speed <= 0))
+        ),
+        period_start = bounds.start_at,
+        period_end = bounds.end_at,
+        effective_at = now(),
+        updated_at = now()
     FROM allowance, bounds
-    WHERE q.account_uuid = target AND q.period_end <= now()
+    WHERE q.account_uuid = target
+      AND q.period_end <= now()
       AND EXISTS (
-        SELECT 1 FROM public.audit_logs a
-        WHERE a.action = 'admin.monthly_usage.reset' AND a.details->>'target_uuid' = target::text
-          AND (CASE WHEN a.action = 'admin.monthly_usage.reset' THEN (a.details->'after'->>'period_start')::timestamptz END) = q.period_start
-          AND (CASE WHEN a.action = 'admin.monthly_usage.reset' THEN (a.details->'after'->>'period_end')::timestamptz END) = q.period_end
-    );
+          SELECT 1
+          FROM public.audit_logs a
+          WHERE a.action = 'admin.monthly_usage.reset'
+            AND a.details->>'target_uuid' = target::text
+            AND (
+                CASE
+                    WHEN a.action = 'admin.monthly_usage.reset'
+                        THEN (a.details->'after'->>'period_start')::timestamptz
+                END
+            ) = q.period_start
+            AND (
+                CASE
+                    WHEN a.action = 'admin.monthly_usage.reset'
+                        THEN (a.details->'after'->>'period_end')::timestamptz
+                END
+            ) = q.period_end
+      );
 END;
 $$;
 
@@ -2915,6 +2974,13 @@ CREATE INDEX idx_audit_logs_created_at ON public.audit_logs USING btree (created
 
 
 --
+-- Name: idx_audit_logs_monthly_reset_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_audit_logs_monthly_reset_target ON public.audit_logs USING btree (((details ->> 'target_uuid'::text)), created_at DESC) WHERE (action = 'admin.monthly_usage.reset'::text);
+
+
+--
 -- Name: idx_audit_logs_tenant_occurred_uuid; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2926,6 +2992,13 @@ CREATE INDEX idx_audit_logs_tenant_occurred_uuid ON public.audit_logs USING btre
 --
 
 CREATE INDEX idx_billing_ledger_account_created ON public.billing_ledger USING btree (account_uuid, created_at DESC);
+
+
+--
+-- Name: idx_billing_ledger_created_brin; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_billing_ledger_created_brin ON public.billing_ledger USING brin (created_at);
 
 
 --
@@ -3097,13 +3170,6 @@ CREATE INDEX idx_overlay_device_telemetry_role ON public.overlay_device_telemetr
 
 
 --
--- Name: idx_overlay_devices_network; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_overlay_devices_network ON public.overlay_devices USING btree (network_id);
-
-
---
 -- Name: idx_overlay_devices_network_address; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3272,10 +3338,38 @@ CREATE INDEX idx_overlay_signed_config_acks_network_id ON public.overlay_signed_
 
 
 --
+-- Name: idx_referral_reward_campaign_snapshots_campaign_revision; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_referral_reward_campaign_snapshots_campaign_revision ON public.referral_reward_campaign_snapshots USING btree (campaign_revision);
+
+
+--
+-- Name: idx_referral_rewards_invitee_uuid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_referral_rewards_invitee_uuid ON public.referral_rewards USING btree (invitee_uuid);
+
+
+--
+-- Name: idx_referrals_referral_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_referrals_referral_code ON public.referrals USING btree (referral_code);
+
+
+--
 -- Name: idx_sandbox_bindings_agent_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX idx_sandbox_bindings_agent_id ON public.sandbox_bindings USING btree (agent_id);
+
+
+--
+-- Name: idx_scheduler_decisions_account_uuid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_scheduler_decisions_account_uuid ON public.scheduler_decisions USING btree (account_uuid);
 
 
 --
@@ -3290,6 +3384,20 @@ CREATE INDEX idx_scheduler_decisions_generated ON public.scheduler_decisions USI
 --
 
 CREATE INDEX idx_sessions_user_uuid ON public.sessions USING btree (user_uuid);
+
+
+--
+-- Name: idx_subscription_extension_ledger_subscription_uuid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_subscription_extension_ledger_subscription_uuid ON public.subscription_extension_ledger USING btree (subscription_uuid);
+
+
+--
+-- Name: idx_subscription_lifecycle_states_operation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_subscription_lifecycle_states_operation_id ON public.subscription_lifecycle_states USING btree (operation_id);
 
 
 --
@@ -3335,6 +3443,13 @@ CREATE INDEX idx_task_runs_namespace_state ON public.task_runs USING btree (name
 
 
 --
+-- Name: idx_task_runs_session_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_task_runs_session_id ON public.task_runs USING btree (session_id);
+
+
+--
 -- Name: idx_task_session_events_client_request; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3346,6 +3461,13 @@ CREATE UNIQUE INDEX idx_task_session_events_client_request ON public.task_sessio
 --
 
 CREATE INDEX idx_task_session_events_created ON public.task_session_events USING btree (session_id, created_at DESC);
+
+
+--
+-- Name: idx_task_sessions_account_uuid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_task_sessions_account_uuid ON public.task_sessions USING btree (account_uuid);
 
 
 --

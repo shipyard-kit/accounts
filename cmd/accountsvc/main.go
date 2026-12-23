@@ -1145,6 +1145,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	service.SetDB(gormDB)
 	logger.Info("legacy overlay control-plane routes removed; served by xconnect-controller")
 
+
 	if !cfg.DatabaseRuntime.Managed() {
 		// The root-account check below reads public.users. Bootstrap the core
 		// account/RBAC schema first so a new environment can start without a

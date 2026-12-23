@@ -3777,37 +3777,75 @@ func (h *handler) listUsers(c *gin.Context) {
 			plansByID[plan.PlanID] = plan
 		}
 	}
-	for _, u := range users {
-		if err := h.archiveInactiveFreeUser(c.Request.Context(), &u); err != nil {
+	userIDs := make([]string, len(users))
+	for i := range users {
+		if err := h.archiveInactiveFreeUser(c.Request.Context(), &users[i]); err != nil {
 			respondError(c, http.StatusInternalServerError, "user_archive_failed", "failed to archive inactive user")
 			return
 		}
-		if err := h.ensureExpiredSubscriptionDowngrade(c.Request.Context(), &u); err != nil {
+		if err := h.ensureExpiredSubscriptionDowngrade(c.Request.Context(), &users[i]); err != nil {
 			respondError(c, http.StatusInternalServerError, "user_downgrade_failed", "failed to apply expired subscription downgrade")
 			return
 		}
-		payload := sanitizeUser(&u, nil)
-		quota, err := h.store.GetAccountQuotaState(c.Request.Context(), u.ID)
-		if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+		userIDs[i] = users[i].ID
+	}
+
+	var (
+		quotasByID     map[string]*store.AccountQuotaState
+		subsByID       map[string][]store.Subscription
+		hasBatchLoader bool
+	)
+	if batchStore, ok := h.store.(store.AdminUserBatchStore); ok {
+		var batchErr error
+		quotasByID, batchErr = batchStore.ListAccountQuotaStates(c.Request.Context(), userIDs)
+		if batchErr != nil {
 			respondError(c, http.StatusServiceUnavailable, "quota_state_unavailable", "failed to load user proxy state")
 			return
+		}
+		if loadedSubs, subErr := batchStore.ListSubscriptionsByUsers(c.Request.Context(), userIDs); subErr == nil {
+			subsByID = loadedSubs
+		}
+		hasBatchLoader = true
+	}
+
+	now := time.Now()
+	nowUTC := now.UTC()
+	for i := range users {
+		u := users[i]
+		payload := sanitizeUser(&u, nil)
+		var quota *store.AccountQuotaState
+		if hasBatchLoader {
+			quota = quotasByID[u.ID]
+		} else {
+			var qErr error
+			quota, qErr = h.store.GetAccountQuotaState(c.Request.Context(), u.ID)
+			if qErr != nil && !errors.Is(qErr, store.ErrUserNotFound) {
+				respondError(c, http.StatusServiceUnavailable, "quota_state_unavailable", "failed to load user proxy state")
+				return
+			}
 		}
 		payload["proxyAccessState"] = "active"
 		if quota != nil && quota.ProxyPaused() {
 			payload["proxyAccessState"] = "paused"
 		}
-		payload["temporaryUnlimited"] = store.HasSubscriptionUnlimitedOverride(&u, time.Now())
+		payload["temporaryUnlimited"] = store.HasSubscriptionUnlimitedOverride(&u, now)
 		record, hasRecord := recordsByID[u.ID]
 		if hasRecord {
 			payload["subscriptionRecord"] = record
 		}
-		subActive, subKind := h.resolveUserSubscriptionSummary(c.Request.Context(), &u, &record, hasRecord, plansByID)
+		var subs []store.Subscription
+		if hasBatchLoader {
+			subs = subsByID[u.ID]
+		} else if loadedSubs, subErr := h.store.ListSubscriptionsByUser(c.Request.Context(), u.ID); subErr == nil {
+			subs = loadedSubs
+		}
+		subActive, subKind := h.resolveUserSubscriptionSummaryWithSubs(c.Request.Context(), &u, &record, hasRecord, plansByID, subs)
 		payload["subscriptionActive"] = subActive
 		if subKind != "" {
 			payload["subscriptionKind"] = subKind
 		}
-		if subs, subErr := h.store.ListSubscriptionsByUser(c.Request.Context(), u.ID); subErr == nil && len(subs) > 0 {
-			if summary := h.summarizeAdminChannelSubscription(c.Request.Context(), subs, plansByID, time.Now().UTC()); summary != nil {
+		if len(subs) > 0 {
+			if summary := h.summarizeAdminChannelSubscription(c.Request.Context(), subs, plansByID, nowUTC); summary != nil {
 				if summary.active {
 					payload["subscriptionActive"] = true
 					if summary.kind != "" {
@@ -3985,10 +4023,27 @@ func (h *handler) resolveUserSubscriptionSummary(
 	hasRecord bool,
 	plansByID map[string]store.BillingPlan,
 ) (bool, string) {
+	var subs []store.Subscription
+	if user != nil {
+		if loaded, err := h.store.ListSubscriptionsByUser(ctx, user.ID); err == nil {
+			subs = loaded
+		}
+	}
+	return h.resolveUserSubscriptionSummaryWithSubs(ctx, user, record, hasRecord, plansByID, subs)
+}
+
+func (h *handler) resolveUserSubscriptionSummaryWithSubs(
+	ctx context.Context,
+	user *store.User,
+	record *store.SubscriptionRecord,
+	hasRecord bool,
+	plansByID map[string]store.BillingPlan,
+	subs []store.Subscription,
+) (bool, string) {
 	if user == nil {
 		return false, ""
 	}
-	if subs, err := h.store.ListSubscriptionsByUser(ctx, user.ID); err == nil {
+	if len(subs) > 0 {
 		if summary := h.summarizeAdminChannelSubscription(ctx, subs, plansByID, time.Now().UTC()); summary != nil && summary.active {
 			return true, summary.kind
 		}

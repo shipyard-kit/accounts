@@ -1,12 +1,12 @@
 {
   "format": 1,
-  "migration_version": 2026122302,
-  "schema_sha256": "6f4c878f132954d89038fa7cf167f0d285435f30cd74061069d5e23d9b97b986",
+  "migration_version": 2026122303,
+  "schema_sha256": "d621895de735e85281c18a1ab01053619c109d55d12b931344e7d66b013e9528",
   "business_table_count": 83,
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
-      "sha256": "1de0daaa42c67a3593881c007622cdba9a9f9161c605c66cf8bdcc9f2a3c0087"
+      "sha256": "dae2691a1d2d6065be83f5bd4212d677c8bd17c7c5bc4356b95cb13bb7256750"
     },
     {
       "path": "internal/model/admin_setting.go",
@@ -195,6 +195,10 @@
     {
       "path": "sql/migrations/2026122302_core_api_v1_durable_tables.up.sql",
       "sha256": "fae533f954f8f1b8e1d73c04dfd99e49f28284cc47b17e6337a8ebc3e0ec9d9e"
+    },
+    {
+      "path": "sql/migrations/2026122303_db_perf_hotfix.up.sql",
+      "sha256": "ccaf9fe8f0df63d78ae1fff5f12b8eb2a027c5fb63b4c08ede96962f00cde414"
     },
     {
       "path": "sql/schema.sql",

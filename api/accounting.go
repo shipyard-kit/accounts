@@ -520,6 +520,8 @@ func (h *handler) adminTrafficNodes(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes})
 }
 
+const defaultAdminTrafficLookbackDays = 30
+
 func (h *handler) adminTrafficAccount(c *gin.Context) {
 	if _, ok := h.requireAdminPermission(c, permissionAdminUsersListRead); !ok {
 		return
@@ -531,7 +533,33 @@ func (h *handler) adminTrafficAccount(c *gin.Context) {
 		return
 	}
 
-	buckets, err := h.store.ListTrafficMinuteBucketsByAccount(c.Request.Context(), accountUUID, time.Time{}, time.Time{})
+	var start, end time.Time
+	if rawStart := strings.TrimSpace(c.Query("start")); rawStart != "" {
+		parsed, err := time.Parse(time.RFC3339, rawStart)
+		if err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_start_time", "start must be an RFC3339 timestamp")
+			return
+		}
+		start = parsed.UTC()
+	}
+	if rawEnd := strings.TrimSpace(c.Query("end")); rawEnd != "" {
+		parsed, err := time.Parse(time.RFC3339, rawEnd)
+		if err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_end_time", "end must be an RFC3339 timestamp")
+			return
+		}
+		end = parsed.UTC()
+	}
+	if !start.IsZero() && !end.IsZero() && end.Before(start) {
+		respondError(c, http.StatusBadRequest, "invalid_time_range", "end must not be before start")
+		return
+	}
+	// Guard against unbounded full-history bucket scans when callers omit both bounds.
+	if start.IsZero() && end.IsZero() {
+		start = time.Now().UTC().AddDate(0, 0, -defaultAdminTrafficLookbackDays)
+	}
+
+	buckets, err := h.store.ListTrafficMinuteBucketsByAccount(c.Request.Context(), accountUUID, start, end)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "account_traffic_unavailable", "failed to load account traffic")
 		return
