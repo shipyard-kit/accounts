@@ -124,7 +124,7 @@ GCP_PROJECT=<project> CLOUD_RUN_ENV=prod make cloudrun-deploy
 
 ## 5. 域名的邮件 DNS 由 GitOps 管理，不要手工点
 
-SPF / DMARC / MX 的期望状态声明在 `x-evor/gitops` 的
+SPF / DMARC / MX 的期望状态声明在 `cloud-neutral-infra/gitops` 的
 `resources/xworktech.com/prod/cloudflare/email-dns.yaml`，由
 `ai-workspace-infra/playbooks` 的 `configure_email_dns.yml` 对账，由
 `ai-workspace-infra/platform-ops-toolkit` 的 **Configure Email DNS** workflow

@@ -6,15 +6,15 @@
 
 ```bash
 # 进程部署模式
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode process
 
 # Docker 部署模式
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode docker
 
 # Cloud Run 部署模式
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode cloudrun
 ```
 

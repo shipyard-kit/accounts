@@ -3,7 +3,7 @@ name: release-traceability
 description: Use when changing CI/CD, image tagging, deployment inputs, runtime version reporting, or validate logic for accounts.svc.plus. Enforces a single-source-of-truth release chain from GITHUB_SHA-based image build output through deploy and /api/ping validation.
 license: Internal use only
 metadata:
-  owner: cloud-neutral-toolkit
+  owner: shipyard-kit
   distribution: local-repo
   package-format: .skill
 ---

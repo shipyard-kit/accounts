@@ -5,7 +5,7 @@
 推荐通过 Makefile 与脚本执行：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode process --deploy
 
 make init-db
@@ -23,7 +23,7 @@ make start
 初始化命令：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode docker --deploy
 ```
 
@@ -37,7 +37,7 @@ curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc
 初始化命令：
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/cloud-neutral-toolkit/accounts.svc.plus/main/scripts/setup.sh?$(date +%s)" \
+curl -fsSL "https://raw.githubusercontent.com/shipyard-kit/accounts/main/scripts/setup.sh?$(date +%s)" \
   | bash -s -- accounts.svc.plus --mode cloudrun
 ```
 
