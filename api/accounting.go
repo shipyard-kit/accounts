@@ -15,7 +15,90 @@ import (
 	"account/internal/store"
 )
 
-const accountingDataSource = "postgresql"
+const (
+	accountingDataSource           = "postgresql"
+	defaultUsageSummaryCacheTTL    = 30 * time.Second
+	maxUsageSummaryCacheEntries    = 2048
+)
+
+type cachedUsageSummaryEntry struct {
+	summaries         []store.AccountTrafficNodeSummary
+	hasSummaries      bool
+	currentBalanceUSD float64
+	hasBalanceUSD     bool
+	expiresAt         time.Time
+}
+
+func cloneTrafficSummaries(in []store.AccountTrafficNodeSummary) []store.AccountTrafficNodeSummary {
+	if in == nil {
+		return nil
+	}
+	out := make([]store.AccountTrafficNodeSummary, len(in))
+	for i, item := range in {
+		if item.LastBucketAt != nil {
+			ts := *item.LastBucketAt
+			item.LastBucketAt = &ts
+		}
+		out[i] = item
+	}
+	return out
+}
+
+func (h *handler) usageSummaryTTL() time.Duration {
+	if h.usageSummaryCacheTTL > 0 {
+		return h.usageSummaryCacheTTL
+	}
+	return defaultUsageSummaryCacheTTL
+}
+
+func (h *handler) getCachedUsageSummary(accountUUID string, now time.Time) (cachedUsageSummaryEntry, bool) {
+	h.usageSummaryCacheMu.Lock()
+	defer h.usageSummaryCacheMu.Unlock()
+	if h.usageSummaryCache == nil {
+		return cachedUsageSummaryEntry{}, false
+	}
+	entry, ok := h.usageSummaryCache[accountUUID]
+	if !ok || !now.Before(entry.expiresAt) {
+		if ok {
+			delete(h.usageSummaryCache, accountUUID)
+		}
+		return cachedUsageSummaryEntry{}, false
+	}
+	if entry.hasSummaries {
+		entry.summaries = cloneTrafficSummaries(entry.summaries)
+	}
+	return entry, true
+}
+
+func (h *handler) setCachedUsageSummary(accountUUID string, entry cachedUsageSummaryEntry, now time.Time) {
+	ttl := h.usageSummaryTTL()
+	if ttl <= 0 {
+		return
+	}
+	entry.expiresAt = now.Add(ttl)
+	if entry.hasSummaries {
+		entry.summaries = cloneTrafficSummaries(entry.summaries)
+	}
+	h.usageSummaryCacheMu.Lock()
+	defer h.usageSummaryCacheMu.Unlock()
+	if h.usageSummaryCache == nil {
+		h.usageSummaryCache = make(map[string]cachedUsageSummaryEntry)
+	}
+	if len(h.usageSummaryCache) >= maxUsageSummaryCacheEntries {
+		for k, v := range h.usageSummaryCache {
+			if !now.Before(v.expiresAt) {
+				delete(h.usageSummaryCache, k)
+			}
+		}
+		if len(h.usageSummaryCache) >= maxUsageSummaryCacheEntries {
+			for k := range h.usageSummaryCache {
+				delete(h.usageSummaryCache, k)
+				break
+			}
+		}
+	}
+	h.usageSummaryCache[accountUUID] = entry
+}
 
 type poolUsageSummary struct {
 	UplinkBytes   int64 `json:"uplinkBytes"`
@@ -110,21 +193,39 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		summaries         []store.AccountTrafficNodeSummary
 		summariesErr      error
 		currentBalanceUSD float64
+		walletErr         error
 		quota             *store.AccountQuotaState
 		quotaErr          error
 		profile           *store.AccountBillingProfile
 		profileErr        error
 		wg                sync.WaitGroup
 	)
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		summaries, summariesErr = h.summarizeAccountTraffic(ctx, user.ID, time.Time{}, time.Time{})
-	}()
-	go func() {
-		defer wg.Done()
-		currentBalanceUSD, _ = h.store.GetWalletBalance(ctx, user.ID, "USD")
-	}()
+	now := time.Now().UTC()
+	cached, cacheHit := h.getCachedUsageSummary(user.ID, now)
+	needTraffic := !cacheHit || !cached.hasSummaries
+	needWallet := !cacheHit || !cached.hasBalanceUSD
+	if !needTraffic {
+		summaries = cached.summaries
+	}
+	if !needWallet {
+		currentBalanceUSD = cached.currentBalanceUSD
+	}
+
+	wg.Add(2)
+	if needTraffic {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			summaries, summariesErr = h.summarizeAccountTraffic(ctx, user.ID, time.Time{}, time.Time{})
+		}()
+	}
+	if needWallet {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			currentBalanceUSD, walletErr = h.store.GetWalletBalance(ctx, user.ID, "USD")
+		}()
+	}
 	go func() {
 		defer wg.Done()
 		quota, quotaErr = h.store.GetAccountQuotaState(ctx, user.ID)
@@ -134,6 +235,21 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		profile, profileErr = h.store.GetAccountBillingProfile(ctx, user.ID)
 	}()
 	wg.Wait()
+
+	if needTraffic || needWallet {
+		next := cached
+		if needTraffic && summariesErr == nil {
+			next.summaries = summaries
+			next.hasSummaries = true
+		}
+		if needWallet && walletErr == nil {
+			next.currentBalanceUSD = currentBalanceUSD
+			next.hasBalanceUSD = true
+		}
+		if next.hasSummaries || next.hasBalanceUSD {
+			h.setCachedUsageSummary(user.ID, next, time.Now().UTC())
+		}
+	}
 
 	if summariesErr != nil {
 		respondError(c, http.StatusInternalServerError, "usage_summary_unavailable", "failed to load usage summary")
