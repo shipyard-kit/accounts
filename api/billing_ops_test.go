@@ -511,8 +511,8 @@ func TestOpsAppIAPAuditLedgerReconciliationAndUsers(t *testing.T) {
 	if found == nil ||
 		found["subscriptionActive"] != true ||
 		found["subscriptionProvider"] != "apple" ||
-		found["subscriptionPlanId"] != "PRO-MONTHLY-V2" ||
-		found["subscriptionEnvironment"] != "Sandbox" ||
+		found["subscriptionPlanId"] != "PLUS" ||
+		found["subscriptionEnvironment"] != "Production" ||
 		found["subscriptionGranted"] != true ||
 		found["subscriptionExpiresAt"] == nil {
 		t.Fatalf("unexpected listUsers subscription summary: %+v", found)
