@@ -45,7 +45,7 @@ func appleProductionActive(s *store.Subscription, now time.Time) bool {
 // Sandbox vs Production isolation:
 //   - Production: governed by Apple's signed purchaseDate/expiresAt.
 //   - Sandbox: governed exclusively by the account-level sandbox_trials record
-//     (7 days OR 5,000,000,000 bytes, whichever comes first).
+//     (3 days OR 5,000,000,000 bytes, whichever comes first).
 func (h *handler) isAppleSubscriptionActive(ctx context.Context, s *store.Subscription, now time.Time) (bool, error) {
 	if s == nil || !strings.EqualFold(strings.TrimSpace(s.Provider), "apple") {
 		return false, nil

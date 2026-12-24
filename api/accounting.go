@@ -312,6 +312,9 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		periodStart = quota.PeriodStart
 		periodEnd = quota.PeriodEnd
 	}
+	if periodEnd == nil && user.SubscriptionValidUntil != nil {
+		periodEnd = user.SubscriptionValidUntil
+	}
 	if profileErr == nil && profile != nil {
 		billingProfile = profile
 		includedQuota = profile.IncludedQuotaBytes

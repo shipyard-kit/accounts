@@ -233,6 +233,10 @@ func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now
 	if quotaErr != nil && !errors.Is(quotaErr, store.ErrUserNotFound) {
 		return quotaErr
 	}
+	if store.IsOneTimeTrialMember(user) && !store.IsWhitelistFreeMember(user) &&
+		quota != nil && quota.PeriodEnd != nil && !now.Before(quota.PeriodEnd.UTC()) {
+		shouldDowngrade = true
+	}
 	paymentGraceExpired := quota != nil && quota.Arrears && quota.ArrearsSince != nil && !now.Before(quota.ArrearsSince.Add(subscriptionGracePeriod()))
 	if paymentGraceExpired {
 		shouldDowngrade = true
