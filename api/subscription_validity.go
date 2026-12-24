@@ -223,6 +223,41 @@ func (h *handler) reconcileAccessLocked(ctx context.Context, user *store.User, n
 	return h.reconcileAccessRows(ctx, user, now, subs)
 }
 
+func isNonSubscribedFreeOrTrialCandidate(user *store.User, profile *store.AccountBillingProfile, now time.Time) bool {
+	if user == nil || store.IsRootRole(user.Role) || store.IsWhitelistFreeMember(user) {
+		return false
+	}
+	if store.HasReviewAccessAt(user, now) || store.HasSubscriptionUnlimitedOverride(user, now) {
+		return false
+	}
+	if store.MonthlyQuotaGroup(user) == store.MonthlyUnlimitedBetaQuotaGroup {
+		return false
+	}
+	pkg := ""
+	ruleUpper := ""
+	if profile != nil {
+		pkg = strings.ToLower(strings.TrimSpace(profile.PackageName))
+		ruleUpper = strings.ToUpper(strings.TrimSpace(profile.PricingRuleVersion))
+	}
+	if hasMediaPassthroughEntitlement(user, pkg) || isCustomDedicatedUser(user, pkg) {
+		return false
+	}
+	if profile != nil {
+		if pkg == "whitelist" || ruleUpper == "PLAN:"+store.BillingPlanWhitelistFree {
+			return false
+		}
+		if pkg == "free" || pkg == "trial" ||
+			ruleUpper == "PLAN:"+store.BillingPlanFree ||
+			ruleUpper == "PLAN:"+store.BillingPlanTrialOnce5GB {
+			return true
+		}
+	}
+	if store.IsOneTimeTrialMember(user) {
+		return true
+	}
+	return store.MonthlyQuotaGroup(user) == store.MonthlyFreeQuotaLimitGroup
+}
+
 func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now time.Time, subscriptions []store.Subscription) error {
 	if err := h.ensureFreeQuotaPeriod(ctx, user, now); err != nil {
 		return err
@@ -233,9 +268,26 @@ func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now
 	if quotaErr != nil && !errors.Is(quotaErr, store.ErrUserNotFound) {
 		return quotaErr
 	}
-	if store.IsOneTimeTrialMember(user) && !store.IsWhitelistFreeMember(user) &&
-		quota != nil && quota.PeriodEnd != nil && !now.Before(quota.PeriodEnd.UTC()) {
-		shouldDowngrade = true
+	profile, profileErr := h.store.GetAccountBillingProfile(ctx, user.ID)
+	if profileErr != nil && !errors.Is(profileErr, store.ErrUserNotFound) {
+		return profileErr
+	}
+	if !h.isRootAccount(user) && isNonSubscribedFreeOrTrialCandidate(user, profile, now) {
+		if quota == nil || quota.RemainingIncludedQuota <= 0 {
+			shouldDowngrade = true
+		} else {
+			var effectiveEnd time.Time
+			if quota.PeriodEnd != nil {
+				effectiveEnd = quota.PeriodEnd.UTC()
+			} else if quota.PeriodStart != nil {
+				effectiveEnd = quota.PeriodStart.UTC().Add(store.SandboxTrialDuration)
+			} else if !user.CreatedAt.IsZero() {
+				effectiveEnd = user.CreatedAt.UTC().Add(store.SandboxTrialDuration)
+			}
+			if !effectiveEnd.IsZero() && !now.Before(effectiveEnd) {
+				shouldDowngrade = true
+			}
+		}
 	}
 	paymentGraceExpired := quota != nil && quota.Arrears && quota.ArrearsSince != nil && !now.Before(quota.ArrearsSince.Add(subscriptionGracePeriod()))
 	if paymentGraceExpired {
@@ -333,11 +385,9 @@ func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now
 	// An active paid Apple IAP subscription must be granted even when the user
 	// also carries a manual subscription_valid_until grant. Manual validity
 	// still prevents downgrading expired records when no Apple grant applies.
-	if quota != nil && quota.ProxyAccessState != "paused" {
-		if profile, pErr := h.store.GetAccountBillingProfile(ctx, user.ID); pErr == nil && profile != nil && isSandboxTrialPricingRule(profile.PricingRuleVersion) {
-			if currentSandbox == nil && currentProd == nil {
-				shouldDowngrade = true
-			}
+	if quota != nil && quota.ProxyAccessState != "paused" && profile != nil && isSandboxTrialPricingRule(profile.PricingRuleVersion) {
+		if currentSandbox == nil && currentProd == nil {
+			shouldDowngrade = true
 		}
 	}
 	// Priority: active Production Apple > active Stripe > active Sandbox trial > manual validity > downgrade.
