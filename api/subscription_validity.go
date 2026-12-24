@@ -182,12 +182,36 @@ func (h *handler) reconcileAccessLocked(ctx context.Context, user *store.User, n
 	hasActiveApple := false
 	for i := range subs {
 		s := &subs[i]
-		if s.Provider == "apple" && s.Status == "active" && !now.Before(subscriptionMetaTime(s.Meta, "expiresAt")) {
+		if s.Provider != "apple" {
+			continue
+		}
+		if isAppleSandboxSubscription(s) {
+			trial, active, trialErr := h.isSandboxTrialActiveForUser(ctx, user.ID, subs, now)
+			if trialErr != nil {
+				return trialErr
+			}
+			if !active {
+				if s.Status == "active" {
+					if trial != nil && trial.Status == store.SandboxTrialStatusRevoked {
+						s.Status = "revoked"
+					} else {
+						s.Status = "expired"
+					}
+					if err := h.store.UpsertSubscription(ctx, s); err != nil {
+						return err
+					}
+				}
+			} else if !strings.EqualFold(s.Status, "revoked") {
+				hasActiveApple = true
+			}
+			continue
+		}
+		if s.Status == "active" && !now.Before(subscriptionMetaTime(s.Meta, "expiresAt")) {
 			s.Status = "expired"
 			if err := h.store.UpsertSubscription(ctx, s); err != nil {
 				return err
 			}
-		} else if appleActive(s, now) {
+		} else if appleProductionActive(s, now) {
 			hasActiveApple = true
 		}
 	}
@@ -213,14 +237,35 @@ func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now
 	if paymentGraceExpired {
 		shouldDowngrade = true
 	}
-	var current *store.Subscription
+	var currentProd *store.Subscription
+	var currentSandbox *store.Subscription
 	var ended []*store.Subscription
+	hasActiveStripe := false
 	for i := range subscriptions {
 		sub := &subscriptions[i]
 		if sub.Provider == "apple" {
-			if appleActive(sub, now) {
-				if current == nil || subscriptionMetaTime(sub.Meta, "expiresAt").After(subscriptionMetaTime(current.Meta, "expiresAt")) {
-					current = sub
+			if isAppleSandboxSubscription(sub) {
+				if !strings.EqualFold(sub.Status, "revoked") {
+					_, active, err := h.isSandboxTrialActiveForUser(ctx, user.ID, subscriptions, now)
+					if err != nil {
+						return err
+					}
+					if active {
+						if currentSandbox == nil {
+							currentSandbox = sub
+						}
+						continue
+					}
+				}
+				if sub.Meta["granted"] == true {
+					ended = append(ended, sub)
+					shouldDowngrade = true
+				}
+				continue
+			}
+			if appleProductionActive(sub, now) {
+				if currentProd == nil || subscriptionMetaTime(sub.Meta, "expiresAt").After(subscriptionMetaTime(currentProd.Meta, "expiresAt")) {
+					currentProd = sub
 				}
 			} else if sub.Meta["granted"] == true {
 				ended = append(ended, sub)
@@ -284,8 +329,20 @@ func (h *handler) reconcileAccessRows(ctx context.Context, user *store.User, now
 	// An active paid Apple IAP subscription must be granted even when the user
 	// also carries a manual subscription_valid_until grant. Manual validity
 	// still prevents downgrading expired records when no Apple grant applies.
-	if current != nil {
-		return h.grantApple(ctx, current)
+	if quota != nil && quota.ProxyAccessState != "paused" {
+		if profile, pErr := h.store.GetAccountBillingProfile(ctx, user.ID); pErr == nil && profile != nil && isSandboxTrialPricingRule(profile.PricingRuleVersion) {
+			if currentSandbox == nil && currentProd == nil {
+				shouldDowngrade = true
+			}
+		}
+	}
+	// Priority: active Production Apple > active Stripe > active Sandbox trial > manual validity > downgrade.
+	_ = hasActiveStripe
+	if currentProd != nil {
+		return h.grantAppleAt(ctx, currentProd, now)
+	}
+	if currentSandbox != nil {
+		return h.grantAppleAt(ctx, currentSandbox, now)
 	}
 	// A current manual validity grant outranks an expired Stripe record. The
 	// billing profile and quota rows are projections; they never establish

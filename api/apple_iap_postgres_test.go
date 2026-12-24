@@ -56,7 +56,7 @@ func appleTestCluster(t *testing.T) (*sql.DB, string) {
  REVOKE TEMP ON DATABASE postgres FROM PUBLIC;
  CREATE ROLE iap_writer LOGIN;
  CREATE ROLE iap_audit LOGIN;
- GRANT SELECT,INSERT,UPDATE ON users, subscriptions, subscription_records, account_billing_profiles, account_quota_states, billing_plans, referral_campaign_revisions TO iap_writer;
+ GRANT SELECT,INSERT,UPDATE ON users, subscriptions, subscription_records, sandbox_trials, account_billing_profiles, account_quota_states, billing_plans, referral_campaign_revisions TO iap_writer;
  GRANT USAGE ON SEQUENCE referral_campaign_revisions_revision_seq TO iap_writer;
  GRANT SELECT ON traffic_minute_buckets TO iap_writer;
  CREATE VIEW iap_counts AS SELECT count(*) AS receipts FROM subscriptions;

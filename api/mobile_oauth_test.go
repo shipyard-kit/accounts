@@ -500,7 +500,7 @@ func TestCrossProviderIdentityAndEntitlementConsistency(t *testing.T) {
 		TransactionID:         "tx-foreign",
 		OriginalTransactionID: "orig-foreign",
 		ProductID:             appleProducts[1].ProductID,
-		Environment:           "Sandbox",
+		Environment:           "Production",
 		PurchaseDate:          now.Add(-time.Minute).UnixMilli(),
 		ExpiresDate:           end.UnixMilli(),
 		SignedDate:            now.UnixMilli(),

@@ -1579,6 +1579,29 @@ ALTER SEQUENCE public.sandbox_bindings_id_seq OWNED BY public.sandbox_bindings.i
 
 
 --
+-- Name: sandbox_trials; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sandbox_trials (
+    user_id uuid NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    quota_bytes bigint DEFAULT 5000000000 NOT NULL,
+    used_bytes bigint DEFAULT 0 NOT NULL,
+    ended_at timestamp with time zone,
+    end_reason text DEFAULT ''::text NOT NULL,
+    original_transaction_id text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sandbox_trials_end_reason_check CHECK ((end_reason = ANY (ARRAY[''::text, 'time_limit'::text, 'quota_exceeded'::text, 'revoked'::text]))),
+    CONSTRAINT sandbox_trials_quota_bytes_check CHECK ((quota_bytes > 0)),
+    CONSTRAINT sandbox_trials_status_check CHECK ((status = ANY (ARRAY['active'::text, 'expired'::text, 'revoked'::text]))),
+    CONSTRAINT sandbox_trials_used_bytes_check CHECK ((used_bytes >= 0))
+);
+
+
+--
 -- Name: scheduler_decisions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2654,6 +2677,14 @@ ALTER TABLE ONLY public.sandbox_bindings
 
 
 --
+-- Name: sandbox_trials sandbox_trials_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sandbox_trials
+    ADD CONSTRAINT sandbox_trials_pkey PRIMARY KEY (user_id);
+
+
+--
 -- Name: scheduler_decisions scheduler_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3363,6 +3394,13 @@ CREATE INDEX idx_referrals_referral_code ON public.referrals USING btree (referr
 --
 
 CREATE UNIQUE INDEX idx_sandbox_bindings_agent_id ON public.sandbox_bindings USING btree (agent_id);
+
+
+--
+-- Name: idx_sandbox_trials_active_expires; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sandbox_trials_active_expires ON public.sandbox_trials USING btree (expires_at) WHERE (status = 'active'::text);
 
 
 --
@@ -4315,6 +4353,14 @@ ALTER TABLE ONLY public.referrals
 
 ALTER TABLE ONLY public.referrals
     ADD CONSTRAINT referrals_referrer_uuid_fkey FOREIGN KEY (referrer_uuid) REFERENCES public.users(uuid) ON DELETE RESTRICT;
+
+
+--
+-- Name: sandbox_trials sandbox_trials_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sandbox_trials
+    ADD CONSTRAINT sandbox_trials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(uuid) ON DELETE CASCADE;
 
 
 --

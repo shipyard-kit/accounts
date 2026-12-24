@@ -486,6 +486,9 @@ func isPaygDiscontinuedPlanID(planID, productSlug string) bool {
 
 func isBaselineNonPaidRule(version string) bool {
 	trimmed := strings.ToUpper(strings.TrimSpace(version))
+	if strings.HasPrefix(trimmed, "SANDBOX_TRIAL:") {
+		return true
+	}
 	switch trimmed {
 	case "PLAN:" + store.BillingPlanFree,
 		"PLAN:" + store.BillingPlanTrialOnce5GB,

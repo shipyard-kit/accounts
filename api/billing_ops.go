@@ -165,9 +165,11 @@ func (h *handler) adminBillingLedger(c *gin.Context) {
 		userHasGrantedActive := false
 		for i := range subs {
 			s := &subs[i]
-			if strings.EqualFold(s.Provider, "apple") && appleActive(s, now) && s.Meta["granted"] == true {
-				userHasGrantedActive = true
-				break
+			if strings.EqualFold(s.Provider, "apple") {
+				if ok, _ := h.isAppleSubscriptionActive(ctx, s, now); ok && s.Meta["granted"] == true {
+					userHasGrantedActive = true
+					break
+				}
 			}
 			if strings.EqualFold(s.Provider, "stripe") && strings.EqualFold(s.Kind, "subscription") {
 				st := strings.ToLower(strings.TrimSpace(s.Status))
@@ -191,7 +193,7 @@ func (h *handler) adminBillingLedger(c *gin.Context) {
 			}
 			isActive := false
 			if strings.EqualFold(sub.Provider, "apple") {
-				isActive = appleActive(sub, now)
+				isActive, _ = h.isAppleSubscriptionActive(ctx, sub, now)
 			} else {
 				isActive = strings.EqualFold(strings.TrimSpace(sub.Status), "active") && (expiresAt.IsZero() || now.Before(expiresAt))
 			}
@@ -401,7 +403,8 @@ func (h *handler) adminGetBillingAccount(c *gin.Context) {
 		now := time.Now().UTC()
 		activeSub := func(s *store.Subscription) bool {
 			if strings.EqualFold(s.Provider, "apple") {
-				return appleActive(s, now)
+				ok, _ := h.isAppleSubscriptionActive(c.Request.Context(), s, now)
+				return ok
 			}
 			end := subscriptionMetaTime(s.Meta, "expiresAt")
 			st := strings.ToLower(strings.TrimSpace(s.Status))

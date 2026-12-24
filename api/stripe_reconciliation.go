@@ -339,7 +339,7 @@ func (h *handler) adminBillingReconciliation(c *gin.Context) {
 					rawStatus := strings.ToLower(strings.TrimSpace(s.Status))
 					isActive := rawStatus == "active" && (expiresAt.IsZero() || now.Before(expiresAt))
 					if provider == "apple" {
-						isActive = appleActive(s, now)
+						isActive, _ = h.isAppleSubscriptionActive(ctx, s, now)
 					}
 					effectiveStatus := rawStatus
 					if !isActive && rawStatus == "active" && !expiresAt.IsZero() && !now.Before(expiresAt) {

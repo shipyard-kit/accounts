@@ -3950,7 +3950,13 @@ func (h *handler) summarizeAdminChannelSubscription(
 		case "apple":
 			start = subscriptionMetaTime(sub.Meta, "purchaseDate")
 			end = subscriptionMetaTime(sub.Meta, "expiresAt")
-			active = appleActive(sub, now)
+			if isAppleSandboxSubscription(sub) {
+				if trial, err := h.store.GetSandboxTrial(ctx, sub.UserID); err == nil && trial != nil {
+					start = trial.StartedAt
+					end = trial.ExpiresAt
+				}
+			}
+			active, _ = h.isAppleSubscriptionActive(ctx, sub, now)
 			if !active && rawStatus == "active" && !end.IsZero() && !now.Before(end) {
 				effectiveStatus = "expired"
 			}

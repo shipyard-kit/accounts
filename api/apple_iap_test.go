@@ -163,14 +163,20 @@ func TestAppleExactPeriodAndStripeProtection(t *testing.T) {
 			must(h.reconcileSubscriptionAccessAt(ctx, u, start))
 			q, err := st.GetAccountQuotaState(ctx, u.ID)
 			must(err)
-			if !q.PeriodStart.Equal(start) || !q.PeriodEnd.Equal(end) {
-				t.Fatalf("wrong period %+v", q)
+			wantEnd := end
+			wantQuota := plan.IncludedQuotaBytes
+			if env == "Sandbox" {
+				wantEnd = start.Add(store.SandboxTrialDuration)
+				wantQuota = store.SandboxTrialQuotaBytes
+			}
+			if !q.PeriodStart.Equal(start) || !q.PeriodEnd.Equal(wantEnd) || q.RemainingIncludedQuota != wantQuota {
+				t.Fatalf("wrong period/quota %+v", q)
 			}
 			web := &store.BillingPlan{PlanID: "PRO-MONTHLY-V2", PackageName: "pro", IncludedQuotaBytes: 500, Active: true}
 			must(h.applyPlanEntitlements(ctx, u.ID, web))
 			must(h.resetQuotaForPlan(ctx, u.ID, web, start, end.Add(time.Hour)))
-			must(st.UpsertSubscription(ctx, &store.Subscription{UserID: u.ID, Provider: "stripe", Kind: "subscription", ExternalID: "sub_web", PlanID: web.PlanID, Status: "active", Meta: map[string]any{"expiresAt": end.Add(time.Hour).Format(time.RFC3339Nano)}}))
-			must(h.reconcileSubscriptionAccessAt(ctx, u, end))
+			must(st.UpsertSubscription(ctx, &store.Subscription{UserID: u.ID, Provider: "stripe", Kind: "subscription", ExternalID: "sub_web", PlanID: web.PlanID, Status: "active", Meta: map[string]any{"expiresAt": wantEnd.Add(time.Hour).Format(time.RFC3339Nano)}}))
+			must(h.reconcileSubscriptionAccessAt(ctx, u, wantEnd))
 			q, err = st.GetAccountQuotaState(ctx, u.ID)
 			must(err)
 			rows, err := st.ListSubscriptionsByUser(ctx, u.ID)
@@ -246,8 +252,8 @@ func TestAppleIAPAllowsUnverifiedEmail(t *testing.T) {
 		t.Fatalf("syncAppleTransaction failed for unverified user: %v", err)
 	}
 	q, err := st.GetAccountQuotaState(ctx, u.ID)
-	if err != nil || q == nil || q.RemainingIncludedQuota != 100 || q.ProxyAccessState != "active" {
-		t.Fatalf("unexpected quota state for unverified Apple IAP user: %+v err=%v", q, err)
+	if err != nil || q == nil || q.RemainingIncludedQuota != store.SandboxTrialQuotaBytes || q.ProxyAccessState != "active" {
+		t.Fatalf("unexpected quota state for unverified Apple IAP Sandbox trial user: %+v err=%v", q, err)
 	}
 }
 
@@ -521,7 +527,7 @@ func TestAppleIAPGrantedDespiteActiveManualValidity(t *testing.T) {
 			UserID:     u.ID,
 			Provider:   "apple",
 			Kind:       "subscription",
-			ExternalID: "apple:Sandbox:orig-manual-1",
+			ExternalID: "apple:Production:orig-manual-1",
 			PlanID:     "PRO-MONTHLY-V2",
 			Status:     "active",
 			Meta: map[string]any{
@@ -585,7 +591,7 @@ func TestAppleIAPGrantedDespiteActiveManualValidity(t *testing.T) {
 			UserID:     u.ID,
 			Provider:   "apple",
 			Kind:       "subscription",
-			ExternalID: "apple:Sandbox:orig-manual-2",
+			ExternalID: "apple:Production:orig-manual-2",
 			PlanID:     "PRO-MONTHLY-V2",
 			Status:     "active",
 			Meta: map[string]any{
