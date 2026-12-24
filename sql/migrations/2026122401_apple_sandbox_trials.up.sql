@@ -1,6 +1,9 @@
 -- Account-level Apple IAP Sandbox trial limit: 7 days OR 5,000,000,000 bytes (decimal 5GB).
 -- One trial per business account (user_id); immutable start/expiry/quota across renewals, restores, and account switches.
 
+SET lock_timeout = '5s';
+SET statement_timeout = '30s';
+
 CREATE TABLE IF NOT EXISTS public.sandbox_trials (
     user_id uuid PRIMARY KEY REFERENCES public.users(uuid) ON DELETE CASCADE,
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'revoked')),
