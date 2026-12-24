@@ -142,6 +142,9 @@ type handler struct {
 	agentUsersCacheTTL                time.Duration
 	agentUsersCacheMu                 sync.Mutex
 	agentUsersCache                   map[string]cachedAgentUsersEntry
+	usageSummaryCacheTTL              time.Duration
+	usageSummaryCacheMu               sync.Mutex
+	usageSummaryCache                 map[string]cachedUsageSummaryEntry
 	db                                *gorm.DB
 	dbHealth                          func(context.Context) error
 	stripe                            *stripeClient
