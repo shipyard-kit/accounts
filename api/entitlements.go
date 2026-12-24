@@ -179,6 +179,7 @@ func (h *handler) provisionOnboardingEntitlement(ctx context.Context, userID str
 		return nil
 	}
 	now := time.Now().UTC()
+	periodEnd := now.Add(store.SandboxTrialDuration)
 	state := &store.AccountQuotaState{
 		AccountUUID:             userID,
 		RemainingIncludedQuota:  trialPlan.IncludedQuotaBytes,
@@ -188,7 +189,7 @@ func (h *handler) provisionOnboardingEntitlement(ctx context.Context, userID str
 		SuspendState:            "active",
 		ProxyAccessState:        "active",
 		PeriodStart:             &now,
-		PeriodEnd:               nil, // One-time allowance: never resets on calendar rollover.
+		PeriodEnd:               &periodEnd, // Unified trial cap: 3 days OR 5GB.
 		EffectiveAt:             now,
 	}
 	return h.store.UpsertAccountQuotaState(ctx, state)

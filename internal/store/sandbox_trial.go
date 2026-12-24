@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	SandboxTrialDuration               = 7 * 24 * time.Hour
+	SandboxTrialDuration               = 3 * 24 * time.Hour
 	SandboxTrialQuotaBytes       int64 = 5_000_000_000 // decimal 5GB
 	SandboxTrialStatusActive           = "active"
 	SandboxTrialStatusExpired          = "expired"
@@ -22,7 +22,7 @@ const (
 var ErrSandboxTrialNotFound = errors.New("sandbox trial not found")
 
 // SandboxTrial represents the single, immutable account-level Apple IAP Sandbox trial.
-// Entitlement ends as soon as either 7x24h OR 5,000,000,000 bytes is reached.
+// Entitlement ends as soon as either 3x24h OR 5,000,000,000 bytes is reached.
 type SandboxTrial struct {
 	UserID                string
 	Status                string
@@ -38,7 +38,7 @@ type SandboxTrial struct {
 }
 
 // CheckSandboxTrial returns true only if the trial is active and within both
-// the 7-day duration window and the 5GB decimal traffic quota.
+// the 3-day duration window and the 5GB decimal traffic quota.
 func CheckSandboxTrial(trial *SandboxTrial, now time.Time) bool {
 	if trial == nil || trial.Status != SandboxTrialStatusActive {
 		return false

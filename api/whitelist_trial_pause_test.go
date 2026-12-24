@@ -42,7 +42,7 @@ func TestNewUserTrialOneTimePublicPoolsAndExhaustionPause(t *testing.T) {
 		t.Fatalf("unexpected trial profile: %+v err=%v", profile, err)
 	}
 	state, err := st.GetAccountQuotaState(ctx, u.ID)
-	if err != nil || state.RemainingIncludedQuota != store.DefaultOneTimeTrialQuotaBytes || state.PeriodEnd != nil || state.ProxyAccessState != "active" {
+	if err != nil || state.RemainingIncludedQuota != store.DefaultOneTimeTrialQuotaBytes || state.PeriodEnd == nil || !state.PeriodEnd.Equal(state.PeriodStart.Add(store.SandboxTrialDuration)) || state.ProxyAccessState != "active" {
 		t.Fatalf("unexpected trial quota state: %+v err=%v", state, err)
 	}
 

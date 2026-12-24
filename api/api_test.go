@@ -877,8 +877,16 @@ func TestSyncConfigSnapshotPausesSelectedFreeUserAtQuotaLimit(t *testing.T) {
 	rr := httptest.NewRecorder()
 	router.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "quota_exhausted") {
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "proxy_access_blocked") {
 		t.Fatalf("expected exhausted selected free user to pause sync, got %d: %s", rr.Code, rr.Body.String())
+	}
+	quota, err := st.GetAccountQuotaState(ctx, user.ID)
+	if err != nil || quota == nil || quota.ProxyAccessState != "paused" || quota.RemainingIncludedQuota != 0 {
+		t.Fatalf("expected exhausted selected free user quota paused and zeroed, got quota=%+v err=%v", quota, err)
+	}
+	profile, err := st.GetAccountBillingProfile(ctx, user.ID)
+	if err != nil || profile == nil || profile.PackageName != "paused" {
+		t.Fatalf("expected exhausted selected free user profile paused, got profile=%+v err=%v", profile, err)
 	}
 	if _, err := st.GetUserByID(ctx, user.ID); err != nil {
 		t.Fatalf("expected selected free user to remain stored: %v", err)

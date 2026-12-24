@@ -312,6 +312,9 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		periodStart = quota.PeriodStart
 		periodEnd = quota.PeriodEnd
 	}
+	if periodEnd == nil && user.SubscriptionValidUntil != nil {
+		periodEnd = user.SubscriptionValidUntil
+	}
 	if profileErr == nil && profile != nil {
 		billingProfile = profile
 		includedQuota = profile.IncludedQuotaBytes
@@ -343,6 +346,20 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		billingProfile.HighSpeedQuotaBytes > 0 && store.IsMonthlyQuotaLimitMember(user) && remainingHighSpeedQuota <= 0
 	isWhitelistFree := store.IsWhitelistFreeMember(user)
 	isOneTimeTrial := store.IsOneTimeTrialMember(user) && !isWhitelistFree
+	var sandboxTrialPayload map[string]any
+	if trial, trialErr := h.store.GetSandboxTrial(c.Request.Context(), user.ID); trialErr == nil && trial != nil {
+		sandboxTrialPayload = map[string]any{
+			"status":     trial.Status,
+			"startedAt":  trial.StartedAt.UTC(),
+			"expiresAt":  trial.ExpiresAt.UTC(),
+			"quotaBytes": trial.QuotaBytes,
+			"usedBytes":  trial.UsedBytes,
+			"endReason":  trial.EndReason,
+		}
+		if trial.EndedAt != nil {
+			sandboxTrialPayload["endedAt"] = trial.EndedAt.UTC()
+		}
+	}
 	if store.HasSubscriptionUnlimitedOverride(user, time.Now()) && planContract.CurrentPlan != nil {
 		planContract.CurrentPlan.Unlimited = true
 		planContract.CurrentPlan.Source = "temporary_subscription_override"
@@ -448,6 +465,7 @@ func (h *handler) accountUsageSummary(c *gin.Context) {
 		"currentPlan":             planContract.CurrentPlan,
 		"defaultPlan":             planContract.DefaultPlan,
 		"planAssignmentStatus":    planContract.AssignmentStatus,
+		"sandboxTrial":            sandboxTrialPayload,
 	})
 }
 

@@ -238,8 +238,12 @@ func TestAgentUsersWithholdExhaustedQuotaWithoutDeletingAccounts(t *testing.T) {
 	if !strings.Contains(body, remaining.ProxyUUID) {
 		t.Fatalf("client with remaining quota was removed: %s", body)
 	}
-	if !strings.Contains(body, unselected.ProxyUUID) {
-		t.Fatalf("unselected free client was removed: %s", body)
+	if strings.Contains(body, unselected.ProxyUUID) {
+		t.Fatalf("exhausted non-subscribed free client leaked into agent config: %s", body)
+	}
+	unselectedQuota, err := st.GetAccountQuotaState(ctx, unselected.ID)
+	if err != nil || unselectedQuota == nil || unselectedQuota.ProxyAccessState != "paused" || unselectedQuota.RemainingIncludedQuota != 0 {
+		t.Fatalf("expected exhausted non-subscribed free client paused with 0 quota, got quota=%+v err=%v", unselectedQuota, err)
 	}
 	if !strings.Contains(body, legacy.ProxyUUID) {
 		t.Fatalf("legacy client without billing profile was removed: %s", body)
@@ -266,11 +270,11 @@ func TestAgentUsersWithholdExhaustedQuotaWithoutDeletingAccounts(t *testing.T) {
 	if err := json.Unmarshal(usageRec.Body.Bytes(), &access); err != nil {
 		t.Fatalf("decode access state: %v", err)
 	}
-	if !access.QuotaExhausted || access.NetworkAccessState != "paused" || access.NetworkAccessReason != "quota_exhausted" {
+	if access.NetworkAccessState != "paused" || access.NetworkAccessReason != "subscription_required" {
 		t.Fatalf("unexpected exhausted access state: %+v", access)
 	}
-	if access.IncludedQuotaBytes != 3<<30 || access.RemainingQuota != 0 || access.UsedBytes != 3<<30 {
-		t.Fatalf("quota statistics must remain intact: %+v", access)
+	if access.IncludedQuotaBytes != 0 || access.RemainingQuota != 0 || access.UsedBytes != 0 {
+		t.Fatalf("paused free account quota must be cleared to zero: %+v", access)
 	}
 	if persisted, err := st.GetUserByID(ctx, exhausted.ID); err != nil || persisted.Email != exhausted.Email {
 		t.Fatalf("quota pause must retain the user record: user=%+v err=%v", persisted, err)

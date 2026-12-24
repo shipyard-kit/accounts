@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"account/internal/store"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
@@ -68,22 +72,22 @@ func TestAppleSandboxTrialLifecycleAndLimits(t *testing.T) {
 		if trial.QuotaBytes != 5*gb || trial.Status != store.SandboxTrialStatusActive {
 			t.Fatalf("unexpected initial trial: %+v", trial)
 		}
-		if !trial.ExpiresAt.Equal(trial.StartedAt.Add(7 * 24 * time.Hour)) {
-			t.Fatalf("expected 7d expiry, got started=%v expires=%v", trial.StartedAt, trial.ExpiresAt)
+		if !trial.ExpiresAt.Equal(trial.StartedAt.Add(3 * 24 * time.Hour)) {
+			t.Fatalf("expected 3d expiry, got started=%v expires=%v", trial.StartedAt, trial.ExpiresAt)
 		}
 
-		// Day 3, 1GB used -> active
-		day3 := trial.StartedAt.Add(3 * 24 * time.Hour)
-		updated, allowed, err := st.ConsumeSandboxTrialQuota(ctx, u.ID, 1*gb, day3)
-		if err != nil || !allowed || !store.CheckSandboxTrial(updated, day3) {
-			t.Fatalf("expected day3 1GB active, got trial=%+v allowed=%v err=%v", updated, allowed, err)
+		// Day 1, 1GB used -> active
+		day1 := trial.StartedAt.Add(1 * 24 * time.Hour)
+		updated, allowed, err := st.ConsumeSandboxTrialQuota(ctx, u.ID, 1*gb, day1)
+		if err != nil || !allowed || !store.CheckSandboxTrial(updated, day1) {
+			t.Fatalf("expected day1 1GB active, got trial=%+v allowed=%v err=%v", updated, allowed, err)
 		}
 
-		// Day 6, total 4GB used -> active
-		day6 := trial.StartedAt.Add(6 * 24 * time.Hour)
-		updated, allowed, err = st.ConsumeSandboxTrialQuota(ctx, u.ID, 3*gb, day6)
-		if err != nil || !allowed || !store.CheckSandboxTrial(updated, day6) || updated.UsedBytes != 4*gb {
-			t.Fatalf("expected day6 4GB active, got trial=%+v allowed=%v err=%v", updated, allowed, err)
+		// Day 2, total 4GB used -> active
+		day2 := trial.StartedAt.Add(2 * 24 * time.Hour)
+		updated, allowed, err = st.ConsumeSandboxTrialQuota(ctx, u.ID, 3*gb, day2)
+		if err != nil || !allowed || !store.CheckSandboxTrial(updated, day2) || updated.UsedBytes != 4*gb {
+			t.Fatalf("expected day2 4GB active, got trial=%+v allowed=%v err=%v", updated, allowed, err)
 		}
 	})
 
@@ -113,7 +117,7 @@ func TestAppleSandboxTrialLifecycleAndLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("day7_with_4_9GB_immediately_expires_time_limit", func(t *testing.T) {
+	t.Run("day3_with_4_9GB_immediately_expires_time_limit", func(t *testing.T) {
 		ctx, st, h, u, now := setupSandboxTrialEnv(t)
 		tx := makeAppleTx(u, "Sandbox", "tx-t1", "orig-t1", appleProducts[2].ProductID, now.Add(-time.Minute), now.Add(30*24*time.Hour), now)
 		if err := h.syncAppleTransaction(ctx, u, tx); err != nil {
@@ -123,21 +127,21 @@ func TestAppleSandboxTrialLifecycleAndLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, allowed, err := st.ConsumeSandboxTrialQuota(ctx, u.ID, 4_900_000_000, trial.StartedAt.Add(6*24*time.Hour))
+		_, allowed, err := st.ConsumeSandboxTrialQuota(ctx, u.ID, 4_900_000_000, trial.StartedAt.Add(2*24*time.Hour))
 		if err != nil || !allowed {
-			t.Fatalf("expected 4.9GB active before day7, allowed=%v err=%v", allowed, err)
+			t.Fatalf("expected 4.9GB active before day3, allowed=%v err=%v", allowed, err)
 		}
-		day7 := trial.StartedAt.Add(7 * 24 * time.Hour)
-		if err := h.reconcileSubscriptionAccessAt(ctx, u, day7); err != nil {
+		day3 := trial.StartedAt.Add(3 * 24 * time.Hour)
+		if err := h.reconcileSubscriptionAccessAt(ctx, u, day3); err != nil {
 			t.Fatal(err)
 		}
 		trial, err = st.GetSandboxTrial(ctx, u.ID)
 		if err != nil || trial.Status != store.SandboxTrialStatusExpired || trial.EndReason != store.SandboxTrialEndReasonTime {
-			t.Fatalf("expected expired time_limit at day7, got %+v err=%v", trial, err)
+			t.Fatalf("expected expired time_limit at day3, got %+v err=%v", trial, err)
 		}
 		q, err := st.GetAccountQuotaState(ctx, u.ID)
 		if err != nil || q.ProxyAccessState != "paused" {
-			t.Fatalf("expected paused at day7, got %+v err=%v", q, err)
+			t.Fatalf("expected paused at day3, got %+v err=%v", q, err)
 		}
 	})
 
@@ -290,6 +294,69 @@ func TestAppleSandboxTrialLifecycleAndLimits(t *testing.T) {
 		}
 		if trial.Status != store.SandboxTrialStatusExpired || trial.EndReason != store.SandboxTrialEndReasonTime {
 			t.Fatalf("expected legacy 8-day-old Sandbox sub backfilled as expired/time_limit, got %+v", trial)
+		}
+	})
+
+	t.Run("usage_summary_exposes_sandbox_trial_payload", func(t *testing.T) {
+		ctx, st, _, u, now := setupSandboxTrialEnv(t)
+		h := &handler{store: st}
+		tx := makeAppleTx(u, "Sandbox", "tx-sum-1", "orig-sum-1", appleProducts[2].ProductID, now.Add(-time.Minute), now.Add(24*time.Hour), now)
+		if err := h.syncAppleTransaction(ctx, u, tx); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.ConsumeSandboxTrialQuota(ctx, u.ID, 1_500_000_000, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CreateSession(ctx, "sum-sess", u.ID, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		r := gin.New()
+		RegisterRoutes(r, WithStore(st))
+		req := httptest.NewRequest(http.MethodGet, "/api/account/usage/summary", nil)
+		req.Header.Set("Authorization", "Bearer sum-sess")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("usage/summary status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			SandboxTrial *struct {
+				Status     string `json:"status"`
+				QuotaBytes int64  `json:"quotaBytes"`
+				UsedBytes  int64  `json:"usedBytes"`
+				ExpiresAt  string `json:"expiresAt"`
+			} `json:"sandboxTrial"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.SandboxTrial == nil || body.SandboxTrial.Status != "active" || body.SandboxTrial.QuotaBytes != 5_000_000_000 || body.SandboxTrial.UsedBytes != 1_500_000_000 || body.SandboxTrial.ExpiresAt == "" {
+			t.Fatalf("unexpected sandboxTrial payload: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("onboarding_one_time_trial_expires_at_day3", func(t *testing.T) {
+		ctx, st, h, u, _ := setupSandboxTrialEnv(t)
+		u.Groups = []string{"User", store.OneTimeTrialQuotaGroup}
+		if err := st.UpdateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.provisionOnboardingEntitlement(ctx, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		q, err := st.GetAccountQuotaState(ctx, u.ID)
+		if err != nil || q == nil || q.PeriodStart == nil || q.PeriodEnd == nil {
+			t.Fatalf("expected onboarding trial period set, got %+v err=%v", q, err)
+		}
+		if !q.PeriodEnd.Equal(q.PeriodStart.Add(3 * 24 * time.Hour)) {
+			t.Fatalf("expected 3d periodEnd, got start=%v end=%v", q.PeriodStart, q.PeriodEnd)
+		}
+		if err := h.reconcileSubscriptionAccessAt(ctx, u, q.PeriodEnd.UTC()); err != nil {
+			t.Fatal(err)
+		}
+		q, err = st.GetAccountQuotaState(ctx, u.ID)
+		if err != nil || q.ProxyAccessState != "paused" {
+			t.Fatalf("expected onboarding trial paused at day3, got %+v err=%v", q, err)
 		}
 	})
 }

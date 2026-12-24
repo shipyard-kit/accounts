@@ -97,7 +97,7 @@ func TestRegisterCreatesActiveAccount(t *testing.T) {
 		t.Fatalf("new registration must receive 5GiB one-time trial: %+v", profile)
 	}
 	quota, err := spy.GetAccountQuotaState(context.Background(), created.ID)
-	if err != nil || quota.RemainingIncludedQuota != trialQuota || quota.PeriodEnd != nil {
+	if err != nil || quota.RemainingIncludedQuota != trialQuota || quota.PeriodEnd == nil || !quota.PeriodEnd.Equal(quota.PeriodStart.Add(store.SandboxTrialDuration)) {
 		t.Fatalf("new registration trial quota mismatch: state=%+v err=%v", quota, err)
 	}
 }

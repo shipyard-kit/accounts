@@ -667,7 +667,7 @@ func TestOAuthProviderVerifiedEmailStartsFree(t *testing.T) {
 		t.Fatalf("new OAuth account must receive 5GiB one-time trial: profile=%+v err=%v", profile, err)
 	}
 	quota, err := memStore.GetAccountQuotaState(ctx, user.ID)
-	if err != nil || quota.RemainingIncludedQuota != store.DefaultOneTimeTrialQuotaBytes || quota.PeriodEnd != nil {
+	if err != nil || quota.RemainingIncludedQuota != store.DefaultOneTimeTrialQuotaBytes || quota.PeriodEnd == nil || !quota.PeriodEnd.Equal(quota.PeriodStart.Add(store.SandboxTrialDuration)) {
 		t.Fatalf("new OAuth account trial quota mismatch: quota=%+v err=%v", quota, err)
 	}
 
