@@ -28,11 +28,22 @@ type channelGrant struct {
 	sub        *store.Subscription
 	plan       *store.BillingPlan
 	start, end time.Time
+	isSandbox  bool
+}
+
+func (g channelGrant) priorityRank() int {
+	if g.isSandbox {
+		return 1
+	}
+	return 2
 }
 
 func (g channelGrant) outranks(old channelGrant) bool {
 	if old.plan == nil {
 		return true
+	}
+	if a, b := g.priorityRank(), old.priorityRank(); a != b {
+		return a > b
 	}
 	if a, b := planTierRank(g.plan), planTierRank(old.plan); a != b {
 		return a > b
@@ -53,8 +64,14 @@ func (h *handler) projectChannels(ctx context.Context, id string, rows []store.S
 	var apple, web bool
 	for i := range rows {
 		s := &rows[i]
-		if s.Provider == "apple" && (appleActive(s, now) || s.Meta["granted"] == true) {
-			apple = true
+		if s.Provider == "apple" {
+			active, err := h.isAppleSubscriptionActive(ctx, s, now)
+			if err != nil {
+				return false, err
+			}
+			if active || s.Meta["granted"] == true {
+				apple = true
+			}
 		}
 		if s.Provider == "stripe" && s.Kind == "subscription" {
 			web = true
@@ -69,11 +86,24 @@ func (h *handler) projectChannels(ctx context.Context, id string, rows []store.S
 		g := channelGrant{sub: s}
 		switch s.Provider {
 		case "apple":
-			if !appleActive(s, now) {
-				continue
+			if isAppleSandboxSubscription(s) {
+				trial, active, err := h.isSandboxTrialActiveForUser(ctx, id, rows, now)
+				if err != nil {
+					return false, err
+				}
+				if !active || trial == nil {
+					continue
+				}
+				g.isSandbox = true
+				g.start = trial.StartedAt.UTC()
+				g.end = trial.ExpiresAt.UTC()
+			} else {
+				if !appleProductionActive(s, now) {
+					continue
+				}
+				g.start = subscriptionMetaTime(s.Meta, "purchaseDate")
+				g.end = subscriptionMetaTime(s.Meta, "expiresAt")
 			}
-			g.start = subscriptionMetaTime(s.Meta, "purchaseDate")
-			g.end = subscriptionMetaTime(s.Meta, "expiresAt")
 		case "stripe":
 			if s.Kind != "subscription" || s.Meta["replaced_by_subscription_id"] != nil {
 				continue
@@ -129,7 +159,11 @@ func (h *handler) projectChannels(ctx context.Context, id string, rows []store.S
 	if best.plan == nil {
 		return false, nil
 	}
-	if err := h.applyChannelGrant(ctx, id, best); err != nil {
+	if best.isSandbox {
+		if err := h.grantAppleSandboxTrial(ctx, best.sub, now); err != nil {
+			return true, err
+		}
+	} else if err := h.applyChannelGrant(ctx, id, best); err != nil {
 		return true, err
 	}
 	for i := range rows {

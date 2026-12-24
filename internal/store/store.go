@@ -725,6 +725,10 @@ type SchedulerDecision struct {
 type Store interface {
 	WithAppleTx(context.Context, string, func(context.Context) error) error
 	WithAppleLock(context.Context, string, func() error) error
+	GetSandboxTrial(ctx context.Context, userID string) (*SandboxTrial, error)
+	CreateSandboxTrialOnce(ctx context.Context, trial *SandboxTrial) (*SandboxTrial, bool, error)
+	ConsumeSandboxTrialQuota(ctx context.Context, userID string, deltaBytes int64, now time.Time) (*SandboxTrial, bool, error)
+	ExpireSandboxTrial(ctx context.Context, userID, reason string, now time.Time) (*SandboxTrial, error)
 	ReferralInvoiceVerificationStore
 	CreateUser(ctx context.Context, user *User) error
 	CreateUserWithReferral(ctx context.Context, user *User, referralCode string) error
@@ -985,6 +989,7 @@ type memoryStore struct {
 	byName                  map[string]*User
 	subscriptions           map[string]map[string]*Subscription
 	subscriptionRecords     map[string]SubscriptionRecord
+	sandboxTrials           map[string]*SandboxTrial
 	identities              map[string]*Identity
 	agents                  map[string]*Agent
 	overlayDevices          map[string]*OverlayDevice
@@ -1111,6 +1116,7 @@ func newMemoryStore(allowSuperAdminCounting bool) Store {
 		byName:                  make(map[string]*User),
 		subscriptions:           make(map[string]map[string]*Subscription),
 		subscriptionRecords:     make(map[string]SubscriptionRecord),
+		sandboxTrials:           make(map[string]*SandboxTrial),
 		identities:              make(map[string]*Identity),
 		agents:                  make(map[string]*Agent),
 		overlayDevices:          make(map[string]*OverlayDevice),

@@ -38,7 +38,7 @@ func testPaidChannels(t *testing.T, st store.Store) {
 					}
 					now := time.Now().UTC().Truncate(time.Second)
 					start, end := now.Add(-time.Hour), now.Add(time.Hour)
-					tx := appleTransaction{TransactionID: key, OriginalTransactionID: key, ProductID: product, Environment: "Sandbox", AppAccountToken: u.ID, PurchaseDate: start.UnixMilli(), ExpiresDate: end.UnixMilli(), SignedDate: now.UnixMilli()}
+					tx := appleTransaction{TransactionID: key, OriginalTransactionID: key, ProductID: product, Environment: "Production", AppAccountToken: u.ID, PurchaseDate: start.UnixMilli(), ExpiresDate: end.UnixMilli(), SignedDate: now.UnixMilli()}
 					source := &stripeSubscription{ID: "sub_paid" + key, Status: "active", CurrentPeriodStart: start.Add(-time.Minute).Unix(), CurrentPeriodEnd: end.Add(time.Hour).Unix(), Metadata: map[string]string{"user_id": u.ID, "plan_id": web.PlanID}}
 					stripe := func() {
 						must(h.upsertStripeSubscriptionWithClient(ctx, nil, "", source, "cus"))

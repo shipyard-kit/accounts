@@ -600,10 +600,30 @@ func (h *handler) revokeRefundedSubscriptionLocked(ctx context.Context, userID, 
 			}
 		}
 	}
+	now := time.Now().UTC()
+	var sandboxCandidate *store.Subscription
 	for i := range subscriptions {
-		if appleActive(&subscriptions[i], time.Now()) {
-			return h.grantApple(ctx, &subscriptions[i])
+		sub := &subscriptions[i]
+		if !strings.EqualFold(sub.Provider, "apple") {
+			continue
 		}
+		active, err := h.isAppleSubscriptionActive(ctx, sub, now)
+		if err != nil {
+			return err
+		}
+		if !active {
+			continue
+		}
+		if isAppleSandboxSubscription(sub) {
+			if sandboxCandidate == nil {
+				sandboxCandidate = sub
+			}
+			continue
+		}
+		return h.grantAppleAt(ctx, sub, now)
+	}
+	if sandboxCandidate != nil {
+		return h.grantAppleAt(ctx, sandboxCandidate, now)
 	}
 	return h.downgradeToFreePlan(ctx, userID)
 }

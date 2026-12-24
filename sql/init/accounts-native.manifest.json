@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "migration_version": 2026122303,
-  "schema_sha256": "d621895de735e85281c18a1ab01053619c109d55d12b931344e7d66b013e9528",
-  "business_table_count": 83,
+  "migration_version": 2026122401,
+  "schema_sha256": "a2ec848e6d7f2f5b6d86350642230a291152ad483be124baeaf4413d33fc6f4b",
+  "business_table_count": 84,
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
@@ -201,6 +201,10 @@
       "sha256": "ccaf9fe8f0df63d78ae1fff5f12b8eb2a027c5fb63b4c08ede96962f00cde414"
     },
     {
+      "path": "sql/migrations/2026122401_apple_sandbox_trials.up.sql",
+      "sha256": "aac3b60cd490e5125e9e7f123664b44a1bc7b7797286636fb819a1d20036d1e1"
+    },
+    {
       "path": "sql/schema.sql",
       "sha256": "b7cf8aa23d8fb12fe003873b9a9fd458226c57ce332d0818d4a73a04813e11b1"
     }
@@ -270,6 +274,7 @@
     "referral_verified_invoices",
     "referrals",
     "sandbox_bindings",
+    "sandbox_trials",
     "scheduler_decisions",
     "sessions",
     "stripe_webhook_events",

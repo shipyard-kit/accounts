@@ -790,6 +790,23 @@
     "primary_key": ["id"],
     "foreign_keys": []
   },
+  "sandbox_trials": {
+    "columns": [
+      {"generated": false,"name": "user_id","nullable": false,"type": "uuid"},
+      {"generated": false,"name": "status","nullable": false,"type": "text"},
+      {"generated": false,"name": "started_at","nullable": false,"type": "timestamp with time zone"},
+      {"generated": false,"name": "expires_at","nullable": false,"type": "timestamp with time zone"},
+      {"generated": false,"name": "quota_bytes","nullable": false,"type": "bigint"},
+      {"generated": false,"name": "used_bytes","nullable": false,"type": "bigint"},
+      {"generated": false,"name": "ended_at","nullable": true,"type": "timestamp with time zone"},
+      {"generated": false,"name": "end_reason","nullable": false,"type": "text"},
+      {"generated": false,"name": "original_transaction_id","nullable": false,"type": "text"},
+      {"generated": false,"name": "created_at","nullable": false,"type": "timestamp with time zone"},
+      {"generated": false,"name": "updated_at","nullable": false,"type": "timestamp with time zone"}
+    ],
+    "primary_key": ["user_id"],
+    "foreign_keys": [{"columns": ["user_id"],"parent": "users","parent_columns": ["uuid"]}]
+  },
   "scheduler_decisions": {
     "columns": [
       {"generated": false,"name": "id","nullable": false,"type": "uuid"},

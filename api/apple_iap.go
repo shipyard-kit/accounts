@@ -131,6 +131,22 @@ func (h *handler) syncAppleTransaction(ctx context.Context, u *store.User, tx ap
 			}
 			break
 		}
+		if strings.EqualFold(tx.Environment, "Sandbox") {
+			hasPaid := h.hasActiveProductionOrStripeSub(ctx, subs, now)
+			trial, trialErr := h.ensureSandboxTrialForSync(ctx, u.ID, tx.OriginalTransactionID, now, tx.RevocationDate > 0, now)
+			if trialErr != nil {
+				return trialErr
+			}
+			if tx.RevocationDate > 0 || (trial != nil && trial.Status == store.SandboxTrialStatusRevoked) {
+				sub.Status = "revoked"
+				sub.Meta["granted"] = false
+			} else if !store.CheckSandboxTrial(trial, now) {
+				sub.Status = "expired"
+				sub.Meta["granted"] = false
+			} else if hasPaid {
+				sub.Meta["granted"] = false
+			}
+		}
 		if err = h.store.UpsertSubscription(ctx, sub); err != nil {
 			return err
 		}
@@ -139,10 +155,17 @@ func (h *handler) syncAppleTransaction(ctx context.Context, u *store.User, tx ap
 }
 
 func appleActive(s *store.Subscription, now time.Time) bool {
-	return s.Provider == "apple" && s.Status == "active" && !now.Before(subscriptionMetaTime(s.Meta, "purchaseDate")) && now.Before(subscriptionMetaTime(s.Meta, "expiresAt"))
+	return appleProductionActive(s, now)
 }
 
 func (h *handler) grantApple(ctx context.Context, s *store.Subscription) error {
+	return h.grantAppleAt(ctx, s, time.Now().UTC())
+}
+
+func (h *handler) grantAppleAt(ctx context.Context, s *store.Subscription, now time.Time) error {
+	if isAppleSandboxSubscription(s) {
+		return h.grantAppleSandboxTrial(ctx, s, now)
+	}
 	end := subscriptionMetaTime(s.Meta, "expiresAt")
 	start := subscriptionMetaTime(s.Meta, "purchaseDate")
 	if start.IsZero() || !start.Before(end) {
