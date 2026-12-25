@@ -78,6 +78,9 @@ paths:
       operationId: getJWKS
       tags: [Identity & Tenant]
       summary: Fetch public JSON Web Key Set for offline JWT verification
+      x-mcp:
+        expose: false
+        reason: Public JWKS discovery endpoint; consumed directly by JWT verifiers and never exposed as an MCP tool.
       description: >-
         Public discovery endpoint returning active signing public keys with
         stable `kid` values for key rotation. Clients and product services
@@ -122,6 +125,16 @@ paths:
       operationId: getPrincipal
       tags: [Identity & Tenant]
       summary: Resolve the authenticated caller principal and active tenant context
+      x-mcp:
+        expose: true
+        tool: core_get_principal
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns only the principal, active
         tenant, roles, scopes, delegation metadata, and token expiry bound to
@@ -157,6 +170,16 @@ paths:
       operationId: listTenants
       tags: [Identity & Tenant]
       summary: List tenants accessible to the authenticated principal
+      x-mcp:
+        expose: true
+        tool: core_list_tenants
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns a cursor-paginated list of
         tenants in which the authenticated subject currently holds an active
@@ -196,6 +219,9 @@ paths:
       operationId: switchTenant
       tags: [Identity & Tenant]
       summary: Switch active tenant and re-issue a tenant-scoped credential
+      x-mcp:
+        expose: false
+        reason: Mutating credential re-issuance endpoint; blocked from Layer-2 read-only MCP exposure.
       description: >-
         Layer 2 Client / Product mutating endpoint. Verifies active membership
         in target tenant `{id}` and re-issues or re-authorizes a scoped
@@ -250,6 +276,16 @@ paths:
       operationId: listTenantMembers
       tags: [Identity & Tenant]
       summary: List members and core roles of a tenant
+      x-mcp:
+        expose: true
+        tool: core_list_tenant_members
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns a cursor-paginated list of
         members belonging to tenant `{id}`. Caller must hold member-read
@@ -292,6 +328,9 @@ paths:
       operationId: introspectToken
       tags: [Identity & Tenant]
       summary: Introspect token or session liveness and revocation state
+      x-mcp:
+        expose: false
+        reason: Layer-3 internal S2S token introspection endpoint; never exposed via MCP.
       description: >-
         Layer 3 Internal S2S endpoint. Verifies real-time token liveness,
         revocation status, and bound principal claims on sensitive paths where
@@ -335,6 +374,16 @@ paths:
       operationId: listCatalogProducts
       tags: [Catalog]
       summary: List registered platform products and capability metadata
+      x-mcp:
+        expose: true
+        tool: core_list_catalog_products
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns a cursor-paginated catalog of
         stable product identifiers, API versions, compatibility ranges,
@@ -381,6 +430,16 @@ paths:
       operationId: getCatalogProduct
       tags: [Catalog]
       summary: Fetch a single registered product definition by stable product_id
+      x-mcp:
+        expose: true
+        tool: core_get_catalog_product
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns a single product's stable
         identifier, API version, compatibility range, capability IDs,
@@ -422,6 +481,16 @@ paths:
       operationId: listCatalogCapabilities
       tags: [Catalog]
       summary: List registered platform capabilities and dependency metadata
+      x-mcp:
+        expose: true
+        tool: core_list_catalog_capabilities
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns a cursor-paginated dictionary
         of stable capability identifiers, owning products, API versions,
@@ -462,6 +531,16 @@ paths:
       operationId: getTenantEntitlements
       tags: [Provisioning & Entitlements]
       summary: Read effective tenant entitlements and quotas
+      x-mcp:
+        expose: true
+        tool: core_get_tenant_entitlements
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns the tenant's effective
         entitlement state, allowed actions, structured quotas, validity horizon,
@@ -504,6 +583,16 @@ paths:
       operationId: checkTenantEntitlement
       tags: [Provisioning & Entitlements]
       summary: Evaluate whether a tenant is entitled to perform an action or capability
+      x-mcp:
+        expose: true
+        tool: core_check_tenant_entitlement
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product read-only authorization check. Evaluates a
         requested action or capability against the tenant's active entitlement
@@ -551,6 +640,9 @@ paths:
       operationId: grantEntitlement
       tags: [Provisioning & Entitlements]
       summary: Grant or update a tenant product entitlement
+      x-mcp:
+        expose: false
+        reason: Layer-3 internal S2S mutating entitlement grant endpoint; never exposed via MCP.
       description: >-
         Layer 3 Internal S2S mutating endpoint. Requires `Idempotency-Key` and
         explicit `tenant_id`. Advances `decision_version` strictly
@@ -606,6 +698,9 @@ paths:
       operationId: revokeEntitlement
       tags: [Provisioning & Entitlements]
       summary: Revoke or suspend a tenant product entitlement
+      x-mcp:
+        expose: false
+        reason: Layer-3 internal S2S mutating entitlement revocation endpoint; never exposed via MCP.
       description: >-
         Layer 3 Internal S2S mutating endpoint. Requires `Idempotency-Key` and
         explicit `tenant_id`. Advances `decision_version` strictly
@@ -660,6 +755,9 @@ paths:
       operationId: ingestUsageEvents
       tags: [Usage & Audit]
       summary: Ingest a batch of idempotent usage metering events
+      x-mcp:
+        expose: false
+        reason: Layer-3 internal S2S mutating usage ingestion endpoint; never exposed via MCP.
       description: >-
         Layer 3 Internal S2S mutating endpoint. Requires `Idempotency-Key`.
         Deduplicates events by `(tenant_id, product_id, event_id)` and returns
@@ -727,6 +825,9 @@ paths:
       operationId: recordAuditEvent
       tags: [Usage & Audit]
       summary: Record a durable tenant audit event
+      x-mcp:
+        expose: false
+        reason: Layer-3 internal S2S mutating audit write endpoint; never exposed via MCP.
       description: >-
         Layer 3 Internal S2S mutating endpoint. Requires `Idempotency-Key` and
         explicit `tenant_id`. Writes involving money, entitlements, or tenant
@@ -778,6 +879,16 @@ paths:
       operationId: listTenantAuditEvents
       tags: [Usage & Audit]
       summary: Query cursor-paginated audit events for a tenant
+      x-mcp:
+        expose: true
+        tool: core_list_tenant_audit_events
+        layer: client
+        mode: readonly
+        annotations:
+          readOnlyHint: true
+          destructiveHint: false
+          idempotentHint: true
+          openWorldHint: false
       description: >-
         Layer 2 Client / Product endpoint. Returns a cursor-paginated audit
         trail strictly scoped to tenant `{tid}`. Responses must never expose
