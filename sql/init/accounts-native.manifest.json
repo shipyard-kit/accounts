@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "migration_version": 2026122401,
+  "migration_version": 2026122501,
   "schema_sha256": "a2ec848e6d7f2f5b6d86350642230a291152ad483be124baeaf4413d33fc6f4b",
   "business_table_count": 84,
   "source_files": [
@@ -203,6 +203,10 @@
     {
       "path": "sql/migrations/2026122401_apple_sandbox_trials.up.sql",
       "sha256": "a27d1d3b35214db04602e6ef61520ca97559f72467bc30b53c5f8d7b79bb70ec"
+    },
+    {
+      "path": "sql/migrations/2026122501_rls_explicit_policies.up.sql",
+      "sha256": "8f670a56dab98b0eb66e88a610508776e876368ce2ff26ed17cf514d148c1e58"
     },
     {
       "path": "sql/schema.sql",

@@ -211,7 +211,26 @@ Do **not** grant `SELECT` on full rows of auth/secret tables to `dba_ro`. Instea
 
 Also ensure `dba_ro` has explicit `statement_timeout` and `lock_timeout` configured at the role level so ad-hoc audit queries cannot exhaust connections or block DDL.
 
-## 6. Safe Rollout Plan & Companion `CONCURRENTLY` Rule
+## 6. Live PROD Reconciliation (2026-12-25, PG 18.7)
+
+Read-only inventory against `prod-k3s-v6` (`account` database, PostgreSQL 18.7, `schema_migrations = 2026122401`, active roles: `postgres`, `root`, `accounts_migration`, `operator`, `auditor`, `postgres_exporter`) revealed the following drift across the 15 blueprint tables:
+
+| Group | Count | Tables | Live RLS | Live Policies | Action in `2026122501` |
+|---|---:|---|:---:|:---:|---|
+| Compliant | **9** | `finance_invoices`, `finance_operation_events`, `finance_operations`, `finance_payments`, `finance_refunds`, `mfa_recovery_codes`, `network_team_members`, `network_teams`, `team_agent_enrollments` | `true` | 2 each (`migration_candidate_access`, `operator_business_access`) | Idempotent no-op |
+| Zero-policy RLS gap | **1** | `password_recovery_challenges` | `true` | **0** | Add Mode 1 policies (critical gap closed) |
+| RLS disabled | **2** | `account_lifecycle_events`, `subscription_lifecycle_states` | **`false`** | **0** | Add Mode 1 policies and `ENABLE ROW LEVEL SECURITY` |
+| Absent on PROD | **3** | `mfa_reset_requests`, `overlay_config_acks`, `overlay_nodes` | N/A | N/A | Guarded via `to_regclass(...) IS NOT NULL` (schema dump only) |
+
+Remediation migration: [`sql/migrations/2026122501_rls_explicit_policies.up.sql`](../../sql/migrations/2026122501_rls_explicit_policies.up.sql) (rollback delta: [`.down.sql`](../../sql/migrations/2026122501_rls_explicit_policies.down.sql)).
+
+Key constraints preserved by `2026122501`:
+- **Mode 1 service-scoped only**: creates `migration_candidate_access` (`FOR ALL TO accounts_migration USING (true) WITH CHECK (true)`) and `operator_business_access` (`FOR ALL TO operator USING (true) WITH CHECK (true)`), each guarded by `pg_roles` existence so empty role-free fixtures (CI/dev) succeed.
+- **No `FORCE ROW LEVEL SECURITY` / no GUC requirement yet**: `accountsvc` still connects as `postgres` superuser (`5` active connections on `account`); tightening to Mode 2 (`app.current_user_uuid`) requires Go transaction middleware first.
+- **No `auditor` full-row `SELECT` policies**: secret tables (`mfa_recovery_codes`, `mfa_reset_requests`, `password_recovery_challenges`, `overlay_nodes`) remain subject to Section 5 column-level exclusions.
+- **Native snapshot compatibility**: all 15 tables already declare `ENABLE ROW LEVEL SECURITY` in `sql/init/accounts-native.sql`; empty role-free PG 17 initialization produces the identical schema without embedding role-specific policies.
+
+## 7. Safe Rollout Plan & Companion `CONCURRENTLY` Rule
 
 1. **Pre-flight inventory (read-only)**: In UAT and PROD, inspect `pg_roles`, `pg_class.relrowsecurity`, `pg_class.relforcerowsecurity`, `pg_policies`, and the actual runtime DB role used by `accountsvc`.
 2. **Stage 1 (Mode 1 — UAT first)**: Introduce explicit `app_rw` policies via a new reviewed migration (`> 2026122401`) and run `TestRuntimePolicyVisibilityPostgres` plus real non-owner `app_rw` and `dba_ro` allow/deny tests (verify `app_rw` can perform required DML, `dba_ro` is denied DML and excluded secret columns).
