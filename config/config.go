@@ -74,13 +74,24 @@ func (t TLS) IsEnabled() bool {
 	return strings.TrimSpace(t.CertFile) != "" && strings.TrimSpace(t.KeyFile) != ""
 }
 
+const (
+	// DefaultDBConnMaxIdleTime keeps idle Go pool connections shorter than
+	// PostgreSQL's idle_session_timeout (10m) to avoid stale-conn EOF races.
+	DefaultDBConnMaxIdleTime = 5 * time.Minute
+	// DefaultDBConnMaxLifetime bounds connection age so long-lived backends
+	// recycle periodically and release accumulated per-session memory.
+	DefaultDBConnMaxLifetime = 30 * time.Minute
+)
+
 // Store defines persistence configuration for the account service.
 type Store struct {
-	SchemaManaged bool   `yaml:"-"`
-	Driver        string `yaml:"driver"`
-	DSN           string `yaml:"dsn"`
-	MaxOpenConns  int    `yaml:"maxOpenConns"`
-	MaxIdleConns  int    `yaml:"maxIdleConns"`
+	SchemaManaged   bool          `yaml:"-"`
+	Driver          string        `yaml:"driver"`
+	DSN             string        `yaml:"dsn"`
+	MaxOpenConns    int           `yaml:"maxOpenConns"`
+	MaxIdleConns    int           `yaml:"maxIdleConns"`
+	ConnMaxIdleTime time.Duration `yaml:"connMaxIdleTime"`
+	ConnMaxLifetime time.Duration `yaml:"connMaxLifetime"`
 }
 
 // Session defines session management configuration.
@@ -273,25 +284,59 @@ func Load(path string) (*Config, error) {
 		cfg.Store.DSN = supabaseConnectURI
 	}
 
-	// Cloud Run instances share the Supabase Session Pooler connection quota.
-	// Keep the checked-in defaults suitable for a VPS, but allow the serverless
-	// deployment to cap each instance without maintaining a second YAML file.
+	// Cloud Run and K3s instances share a bounded PostgreSQL connection quota.
+	// Keep the checked-in defaults suitable for a VPS, while allowing runtime
+	// env overrides for pool size and connection lifecycle without maintaining
+	// separate YAML files.
+	if err := applyStorePoolOverrides(&cfg.Store); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func applyStorePoolOverrides(st *Store) error {
 	if raw := strings.TrimSpace(os.Getenv("DB_MAX_OPEN_CONNS")); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 1 {
-			return nil, fmt.Errorf("DB_MAX_OPEN_CONNS must be a positive integer, got %q", raw)
+			return fmt.Errorf("DB_MAX_OPEN_CONNS must be a positive integer, got %q", raw)
 		}
-		cfg.Store.MaxOpenConns = value
+		st.MaxOpenConns = value
 	}
 	if raw := strings.TrimSpace(os.Getenv("DB_MAX_IDLE_CONNS")); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 0 {
-			return nil, fmt.Errorf("DB_MAX_IDLE_CONNS must be a non-negative integer, got %q", raw)
+			return fmt.Errorf("DB_MAX_IDLE_CONNS must be a non-negative integer, got %q", raw)
 		}
-		cfg.Store.MaxIdleConns = value
+		st.MaxIdleConns = value
 	}
-	if cfg.Store.MaxOpenConns > 0 && cfg.Store.MaxIdleConns > cfg.Store.MaxOpenConns {
-		cfg.Store.MaxIdleConns = cfg.Store.MaxOpenConns
+	if st.MaxOpenConns > 0 && st.MaxIdleConns > st.MaxOpenConns {
+		st.MaxIdleConns = st.MaxOpenConns
 	}
-	return &cfg, nil
+	if raw := strings.TrimSpace(os.Getenv("DB_CONN_MAX_IDLE_TIME")); raw != "" {
+		value, err := time.ParseDuration(raw)
+		if err != nil || value <= 0 {
+			return fmt.Errorf("DB_CONN_MAX_IDLE_TIME must be a positive duration, got %q", raw)
+		}
+		st.ConnMaxIdleTime = value
+	}
+	if raw := strings.TrimSpace(os.Getenv("DB_CONN_MAX_LIFETIME")); raw != "" {
+		value, err := time.ParseDuration(raw)
+		if err != nil || value <= 0 {
+			return fmt.Errorf("DB_CONN_MAX_LIFETIME must be a positive duration, got %q", raw)
+		}
+		st.ConnMaxLifetime = value
+	}
+	if st.ConnMaxIdleTime < 0 {
+		return fmt.Errorf("store.connMaxIdleTime must be a positive duration, got %v", st.ConnMaxIdleTime)
+	}
+	if st.ConnMaxLifetime < 0 {
+		return fmt.Errorf("store.connMaxLifetime must be a positive duration, got %v", st.ConnMaxLifetime)
+	}
+	if st.ConnMaxIdleTime == 0 {
+		st.ConnMaxIdleTime = DefaultDBConnMaxIdleTime
+	}
+	if st.ConnMaxLifetime == 0 {
+		st.ConnMaxLifetime = DefaultDBConnMaxLifetime
+	}
+	return nil
 }

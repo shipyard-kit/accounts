@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadSupabaseConnectURIOverridesFileDSN(t *testing.T) {
@@ -94,5 +95,102 @@ func TestLoadCloudRunIdlePoolIsCappedByOpenPool(t *testing.T) {
 	}
 	if cfg.Store.MaxOpenConns != 2 || cfg.Store.MaxIdleConns != 2 {
 		t.Fatalf("store pool = (%d, %d), want (2, 2)", cfg.Store.MaxOpenConns, cfg.Store.MaxIdleConns)
+	}
+}
+
+func TestLoadDBPoolLifecycleDefaults(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "account.yaml")
+	if err := os.WriteFile(configPath, []byte("store:\n  maxOpenConns: 30\n  maxIdleConns: 10\n"), 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
+
+	t.Setenv("DB_CONN_MAX_IDLE_TIME", "")
+	t.Setenv("DB_CONN_MAX_LIFETIME", "")
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.Store.ConnMaxIdleTime != DefaultDBConnMaxIdleTime {
+		t.Fatalf("ConnMaxIdleTime = %v, want %v", cfg.Store.ConnMaxIdleTime, DefaultDBConnMaxIdleTime)
+	}
+	if cfg.Store.ConnMaxLifetime != DefaultDBConnMaxLifetime {
+		t.Fatalf("ConnMaxLifetime = %v, want %v", cfg.Store.ConnMaxLifetime, DefaultDBConnMaxLifetime)
+	}
+}
+
+func TestLoadDBPoolLifecycleFromYAMLAndEnvOverrides(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "account.yaml")
+	configData := []byte("store:\n  maxOpenConns: 8\n  maxIdleConns: 2\n  connMaxIdleTime: 4m\n  connMaxLifetime: 20m\n")
+	if err := os.WriteFile(configPath, configData, 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
+
+	t.Setenv("DB_CONN_MAX_IDLE_TIME", "")
+	t.Setenv("DB_CONN_MAX_LIFETIME", "")
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load yaml config: %v", err)
+	}
+	if cfg.Store.ConnMaxIdleTime != 4*time.Minute || cfg.Store.ConnMaxLifetime != 20*time.Minute {
+		t.Fatalf("yaml lifecycle = (%v, %v), want (4m, 20m)", cfg.Store.ConnMaxIdleTime, cfg.Store.ConnMaxLifetime)
+	}
+
+	t.Setenv("DB_CONN_MAX_IDLE_TIME", "2m")
+	t.Setenv("DB_CONN_MAX_LIFETIME", "15m")
+
+	cfg, err = Load(configPath)
+	if err != nil {
+		t.Fatalf("load env override config: %v", err)
+	}
+	if cfg.Store.ConnMaxIdleTime != 2*time.Minute || cfg.Store.ConnMaxLifetime != 15*time.Minute {
+		t.Fatalf("env lifecycle = (%v, %v), want (2m, 15m)", cfg.Store.ConnMaxIdleTime, cfg.Store.ConnMaxLifetime)
+	}
+}
+
+func TestLoadDBPoolLifecycleRejectsInvalidValues(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "account.yaml")
+	if err := os.WriteFile(configPath, []byte("store:\n  maxOpenConns: 8\n  maxIdleConns: 2\n"), 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		val  string
+	}{
+		{name: "idle invalid", key: "DB_CONN_MAX_IDLE_TIME", val: "not-a-duration"},
+		{name: "idle zero", key: "DB_CONN_MAX_IDLE_TIME", val: "0s"},
+		{name: "idle negative", key: "DB_CONN_MAX_IDLE_TIME", val: "-1m"},
+		{name: "lifetime invalid", key: "DB_CONN_MAX_LIFETIME", val: "bogus"},
+		{name: "lifetime zero", key: "DB_CONN_MAX_LIFETIME", val: "0s"},
+		{name: "lifetime negative", key: "DB_CONN_MAX_LIFETIME", val: "-5m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DB_CONN_MAX_IDLE_TIME", "")
+			t.Setenv("DB_CONN_MAX_LIFETIME", "")
+			t.Setenv(tc.key, tc.val)
+
+			if _, err := Load(configPath); err == nil {
+				t.Fatalf("expected error for %s=%q", tc.key, tc.val)
+			}
+		})
+	}
+}
+
+func TestLoadAccountProdYAMLHasLifecycleDefaults(t *testing.T) {
+	t.Setenv("DB_CONN_MAX_IDLE_TIME", "")
+	t.Setenv("DB_CONN_MAX_LIFETIME", "")
+
+	cfg, err := Load("account-prod.yaml")
+	if err != nil {
+		t.Fatalf("load account-prod.yaml: %v", err)
+	}
+	if cfg.Store.ConnMaxIdleTime != 5*time.Minute {
+		t.Fatalf("account-prod.yaml ConnMaxIdleTime = %v, want 5m", cfg.Store.ConnMaxIdleTime)
+	}
+	if cfg.Store.ConnMaxLifetime != 30*time.Minute {
+		t.Fatalf("account-prod.yaml ConnMaxLifetime = %v, want 30m", cfg.Store.ConnMaxLifetime)
 	}
 }

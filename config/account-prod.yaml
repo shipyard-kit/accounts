@@ -60,6 +60,8 @@ store:
   dsn: "postgres://postgres:otdcRLTJamszk3AE@127.0.0.1:15432/account?sslmode=disable"
   maxOpenConns: 30
   maxIdleConns: 10
+  connMaxIdleTime: 5m
+  connMaxLifetime: 30m
 
 session:
   ttl: 24h

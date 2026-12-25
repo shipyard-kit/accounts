@@ -1077,12 +1077,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 		logger.Info("listening before dependencies are ready", "addr", gate.addr())
 	}
 
-	storeCfg := store.Config{
-		Driver:       cfg.Store.Driver,
-		DSN:          cfg.Store.DSN,
-		MaxOpenConns: cfg.Store.MaxOpenConns,
-		MaxIdleConns: cfg.Store.MaxIdleConns,
-	}
+	storeCfg := buildBusinessStoreConfig(cfg.Store)
 
 	// Initialize business store with retries to account for sidecar startup
 	var st store.Store
@@ -2078,18 +2073,84 @@ func openAdminSettingsDB(cfg config.Store) (*gorm.DB, func(context.Context) erro
 	return db, cleanup, nil
 }
 
+const (
+	adminSettingsMaxOpenConnsCap = 4
+	adminSettingsMaxIdleConnsCap = 1
+)
+
+type dbPoolLimits struct {
+	maxOpen         int
+	maxIdle         int
+	connMaxIdleTime time.Duration
+	connMaxLifetime time.Duration
+}
+
+func buildBusinessStoreConfig(cfg config.Store) store.Config {
+	connMaxIdleTime := cfg.ConnMaxIdleTime
+	if connMaxIdleTime <= 0 {
+		connMaxIdleTime = config.DefaultDBConnMaxIdleTime
+	}
+	connMaxLifetime := cfg.ConnMaxLifetime
+	if connMaxLifetime <= 0 {
+		connMaxLifetime = config.DefaultDBConnMaxLifetime
+	}
+	return store.Config{
+		Driver:          cfg.Driver,
+		DSN:             cfg.DSN,
+		MaxOpenConns:    cfg.MaxOpenConns,
+		MaxIdleConns:    cfg.MaxIdleConns,
+		ConnMaxIdleTime: connMaxIdleTime,
+		ConnMaxLifetime: connMaxLifetime,
+	}
+}
+
+func resolveAdminSettingsPoolLimits(cfg config.Store) dbPoolLimits {
+	// Cap the secondary admin-settings GORM pool so a single accounts pod
+	// cannot double the primary pool footprint and exhaust PostgreSQL
+	// max_connections, while still honoring tighter DB_MAX_* overrides.
+	maxOpen := adminSettingsMaxOpenConnsCap
+	if cfg.MaxOpenConns > 0 && cfg.MaxOpenConns < maxOpen {
+		maxOpen = cfg.MaxOpenConns
+	}
+
+	maxIdle := adminSettingsMaxIdleConnsCap
+	if cfg.MaxIdleConns <= 0 {
+		maxIdle = 0
+	} else if cfg.MaxIdleConns < maxIdle {
+		maxIdle = cfg.MaxIdleConns
+	}
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+
+	connMaxIdleTime := cfg.ConnMaxIdleTime
+	if connMaxIdleTime <= 0 {
+		connMaxIdleTime = config.DefaultDBConnMaxIdleTime
+	}
+	connMaxLifetime := cfg.ConnMaxLifetime
+	if connMaxLifetime <= 0 {
+		connMaxLifetime = config.DefaultDBConnMaxLifetime
+	}
+
+	return dbPoolLimits{
+		maxOpen:         maxOpen,
+		maxIdle:         maxIdle,
+		connMaxIdleTime: connMaxIdleTime,
+		connMaxLifetime: connMaxLifetime,
+	}
+}
+
 func configureAdminSettingsPool(sqlDB *sql.DB, cfg config.Store) {
 	if sqlDB == nil {
 		return
 	}
-	if cfg.MaxOpenConns > 0 {
-		sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
-	}
+	limits := resolveAdminSettingsPoolLimits(cfg)
+	sqlDB.SetMaxOpenConns(limits.maxOpen)
 	// Zero is a valid explicit setting: it disables idle connections and is
 	// useful for tightly bounded serverless instances.
-	if cfg.MaxIdleConns >= 0 {
-		sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
-	}
+	sqlDB.SetMaxIdleConns(limits.maxIdle)
+	sqlDB.SetConnMaxIdleTime(limits.connMaxIdleTime)
+	sqlDB.SetConnMaxLifetime(limits.connMaxLifetime)
 }
 
 func init() {
