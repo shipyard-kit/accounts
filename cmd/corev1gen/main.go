@@ -1,8 +1,9 @@
-// Command corev1gen deterministically generates Go and TypeScript types
-// strictly from the components.schemas section of api/openapi/core-v1.yaml.
+// Command corev1gen deterministically generates Go types, TypeScript types,
+// and the MCP tool manifest from api/openapi/core-v1.yaml.
 //
-// It generates types only (no HTTP client wrappers or runtime fetch logic) and
-// supports --check for drift detection in tests and CI.
+// It generates types and declarative MCP tool schemas only (no HTTP client
+// wrappers or runtime fetch logic) and supports --check for drift detection
+// in tests and CI.
 package main
 
 import (
@@ -23,6 +24,7 @@ const (
 	defaultSpecPath = "api/openapi/core-v1.yaml"
 	defaultGoOut    = "pkg/corev1types/types.gen.go"
 	defaultTSOut    = "sdk/typescript/core-v1.gen.ts"
+	defaultMCPOut   = "sdk/mcp/core-v1-tools.gen.json"
 	goPackageName   = "corev1types"
 	refPrefix       = "#/components/schemas/"
 )
@@ -31,12 +33,14 @@ type config struct {
 	specPath string
 	goOut    string
 	tsOut    string
+	mcpOut   string
 	check    bool
 }
 
 type generatedOutputs struct {
-	goBytes []byte
-	tsBytes []byte
+	goBytes  []byte
+	tsBytes  []byte
+	mcpBytes []byte
 }
 
 type openAPISpec struct {
@@ -106,6 +110,7 @@ func main() {
 	flag.StringVar(&cfg.specPath, "spec", defaultSpecPath, "path to OpenAPI YAML spec")
 	flag.StringVar(&cfg.goOut, "go-out", defaultGoOut, "output path for generated Go types")
 	flag.StringVar(&cfg.tsOut, "ts-out", defaultTSOut, "output path for generated TypeScript types")
+	flag.StringVar(&cfg.mcpOut, "mcp-out", defaultMCPOut, "output path for generated MCP tool manifest JSON")
 	flag.BoolVar(&cfg.check, "check", false, "verify existing generated files match the spec without writing")
 	flag.Parse()
 
@@ -126,7 +131,10 @@ func run(cfg config) error {
 	if err := writeFile(cfg.goOut, out.goBytes); err != nil {
 		return err
 	}
-	return writeFile(cfg.tsOut, out.tsBytes)
+	if err := writeFile(cfg.tsOut, out.tsBytes); err != nil {
+		return err
+	}
+	return writeFile(cfg.mcpOut, out.mcpBytes)
 }
 
 func generateFromFile(specPath string) (generatedOutputs, error) {
@@ -148,7 +156,11 @@ func generateFromBytes(specLabel string, raw []byte) (generatedOutputs, error) {
 		return generatedOutputs{}, err
 	}
 	tsBytes := renderTS(displayLabel, spec)
-	return generatedOutputs{goBytes: goBytes, tsBytes: tsBytes}, nil
+	mcpBytes, err := renderMCP(displayLabel, raw, spec)
+	if err != nil {
+		return generatedOutputs{}, err
+	}
+	return generatedOutputs{goBytes: goBytes, tsBytes: tsBytes, mcpBytes: mcpBytes}, nil
 }
 
 func checkOutputs(cfg config, out generatedOutputs) error {
@@ -157,6 +169,9 @@ func checkOutputs(cfg config, out generatedOutputs) error {
 		diffs = append(diffs, msg)
 	}
 	if msg := compareFile(cfg.tsOut, out.tsBytes, cfg.specPath); msg != "" {
+		diffs = append(diffs, msg)
+	}
+	if msg := compareFile(cfg.mcpOut, out.mcpBytes, cfg.specPath); msg != "" {
 		diffs = append(diffs, msg)
 	}
 	if len(diffs) > 0 {

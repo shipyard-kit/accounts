@@ -1,0 +1,482 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceSpec": "api/openapi/core-v1.yaml",
+  "openapiVersion": "3.1.0",
+  "apiVersion": "1.0.0",
+  "tools": [
+    {
+      "name": "core_check_tenant_entitlement",
+      "description": "Evaluate whether a tenant is entitled to perform an action or capability",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "context": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "product_id": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "quota_key": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "requested_quantity": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resource_id": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "tid": {
+            "description": "Target tenant identifier.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "product_id",
+          "tid"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_get_catalog_product",
+      "description": "Fetch a single registered product definition by stable product_id",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "product_id": {
+            "description": "Stable product identifier in the Core API v1 catalog.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "product_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_get_principal",
+      "description": "Resolve the authenticated caller principal and active tenant context",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_get_tenant_entitlements",
+      "description": "Read effective tenant entitlements and quotas",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "product_id": {
+            "description": "Optional stable product identifier filter.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "tid": {
+            "description": "Target tenant identifier.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "tid"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_list_catalog_capabilities",
+      "description": "List registered platform capabilities and dependency metadata",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "description": "Opaque pagination cursor returned as `next_cursor` by a prior list response. Offset pagination is forbidden.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum page size (platform default 50, hard maximum 200).",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "product_id": {
+            "description": "Optional stable product identifier filter.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_list_catalog_products",
+      "description": "List registered platform products and capability metadata",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "description": "Opaque pagination cursor returned as `next_cursor` by a prior list response. Offset pagination is forbidden.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum page size (platform default 50, hard maximum 200).",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "description": "Optional lifecycle status filter.",
+            "enum": [
+              "active",
+              "deprecated",
+              "retired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_list_tenant_audit_events",
+      "description": "Query cursor-paginated audit events for a tenant",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "description": "Optional exact or prefix filter on audit action name.",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "actor_id": {
+            "description": "Optional filter by actor subject identifier.",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "cursor": {
+            "description": "Opaque pagination cursor returned as `next_cursor` by a prior list response. Offset pagination is forbidden.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "from": {
+            "description": "Inclusive RFC 3339 lower bound on occurred_at.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum page size (platform default 50, hard maximum 200).",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "product_id": {
+            "description": "Optional stable product identifier filter.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "tid": {
+            "description": "Target tenant identifier.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "to": {
+            "description": "Exclusive RFC 3339 upper bound on occurred_at.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tid"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_list_tenant_members",
+      "description": "List members and core roles of a tenant",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "description": "Opaque pagination cursor returned as `next_cursor` by a prior list response. Offset pagination is forbidden.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "id": {
+            "description": "Target tenant identifier.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum page size (platform default 50, hard maximum 200).",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "core_list_tenants",
+      "description": "List tenants accessible to the authenticated principal",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "description": "Opaque pagination cursor returned as `next_cursor` by a prior list response. Offset pagination is forbidden.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum page size (platform default 50, hard maximum 200).",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ],
+  "httpBindings": {
+    "core_check_tenant_entitlement": {
+      "operationId": "checkTenantEntitlement",
+      "method": "POST",
+      "pathTemplate": "/v1/tenants/{tid}/entitlements:check",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [
+        "tid"
+      ],
+      "queryParams": [],
+      "hasBody": true,
+      "bodyFields": [
+        "action",
+        "context",
+        "product_id",
+        "quota_key",
+        "requested_quantity",
+        "resource_id"
+      ]
+    },
+    "core_get_catalog_product": {
+      "operationId": "getCatalogProduct",
+      "method": "GET",
+      "pathTemplate": "/v1/catalog/products/{product_id}",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [
+        "product_id"
+      ],
+      "queryParams": [],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_get_principal": {
+      "operationId": "getPrincipal",
+      "method": "GET",
+      "pathTemplate": "/v1/principal",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [],
+      "queryParams": [],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_get_tenant_entitlements": {
+      "operationId": "getTenantEntitlements",
+      "method": "GET",
+      "pathTemplate": "/v1/tenants/{tid}/entitlements",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [
+        "tid"
+      ],
+      "queryParams": [
+        "product_id"
+      ],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_list_catalog_capabilities": {
+      "operationId": "listCatalogCapabilities",
+      "method": "GET",
+      "pathTemplate": "/v1/catalog/capabilities",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [],
+      "queryParams": [
+        "cursor",
+        "limit",
+        "product_id"
+      ],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_list_catalog_products": {
+      "operationId": "listCatalogProducts",
+      "method": "GET",
+      "pathTemplate": "/v1/catalog/products",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [],
+      "queryParams": [
+        "cursor",
+        "limit",
+        "status"
+      ],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_list_tenant_audit_events": {
+      "operationId": "listTenantAuditEvents",
+      "method": "GET",
+      "pathTemplate": "/v1/tenants/{tid}/audit-events",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [
+        "tid"
+      ],
+      "queryParams": [
+        "action",
+        "actor_id",
+        "cursor",
+        "from",
+        "limit",
+        "product_id",
+        "to"
+      ],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_list_tenant_members": {
+      "operationId": "listTenantMembers",
+      "method": "GET",
+      "pathTemplate": "/v1/tenants/{id}/members",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [
+        "id"
+      ],
+      "queryParams": [
+        "cursor",
+        "limit"
+      ],
+      "hasBody": false,
+      "bodyFields": []
+    },
+    "core_list_tenants": {
+      "operationId": "listTenants",
+      "method": "GET",
+      "pathTemplate": "/v1/tenants",
+      "layer": "client",
+      "mode": "readonly",
+      "auth": "BearerOIDC",
+      "pathParams": [],
+      "queryParams": [
+        "cursor",
+        "limit"
+      ],
+      "hasBody": false,
+      "bodyFields": []
+    }
+  }
+}
