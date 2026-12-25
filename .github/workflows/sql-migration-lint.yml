@@ -8,6 +8,8 @@ on:
       - ".squawk.toml"
       - ".sqlfluff"
       - ".sqlfluffignore"
+      - "scripts/check_sql_migration_safety.py"
+      - "scripts/test_check_sql_migration_safety.py"
       - ".github/workflows/sql-migration-lint.yml"
 
 permissions:
@@ -51,11 +53,17 @@ jobs:
           echo "up_count=${#UP_SQL[@]}" >> "$GITHUB_OUTPUT"
           echo "sql_count=${#LINT_SQL[@]}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Python 3.12 (for SQLFluff)
+      - name: Set up Python 3.12 (for migration safety guard and SQLFluff)
         if: steps.changed.outputs.sql_count != '0'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+
+      - name: Run SQL migration safety guard (blocking) on new *.up.sql migrations
+        if: steps.changed.outputs.up_count != '0'
+        run: |
+          set -euo pipefail
+          python3 scripts/check_sql_migration_safety.py --files-from /tmp/changed-up.txt
 
       - name: Install Squawk (pinned SHA-256)
         if: steps.changed.outputs.up_count != '0'
