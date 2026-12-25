@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shipyard-mcp-facade",
+  "main": "src/entries/cloudflare.ts",
+  "compatibility_date": "2025-12-01",
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "CORE_API_BASE_URL": "https://accounts.example.invalid",
+    "JWKS_URL": "https://accounts.example.invalid/.well-known/jwks.json",
+    "OIDC_ISSUER": "https://accounts.example.invalid",
+    "OIDC_AUDIENCE": "shipyard-core-api-v1",
+    "JWKS_CACHE_TTL_SECONDS": "300",
+    "UPSTREAM_TIMEOUT_MS": "8000",
+    "CORS_ALLOWED_ORIGINS": ""
+  }
+  // Optional: bind a Cloudflare KV namespace named JWKS_CACHE to share JWKS
+  // cache entries across isolates. Without it, an in-memory LRU TTL cache is
+  // used automatically via the vendor-neutral KVPort interface.
+  // "kv_namespaces": [
+  //   { "binding": "JWKS_CACHE", "id": "<YOUR_KV_NAMESPACE_ID>" }
+  // ]
+}

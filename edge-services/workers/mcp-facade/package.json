@@ -1,0 +1,15 @@
+{
+  "name": "@shipyard-kit/edge-mcp-facade",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Portable, zero-vendor-lock Layer-2 MCP facade for Shipyard Core API v1 (Cloudflare Workers, workerd, Node 24 TCP & Fluxgate UDS).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start:node": "node ./src/entries/node.ts",
+    "test": "node --test ./test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}
