@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const (
@@ -177,4 +179,40 @@ func GinMiddleware(provider, defaultService string) gin.HandlerFunc {
 			c.Next()
 		}
 	}
+}
+
+type dynamicAccountsTransport struct {
+	base http.RoundTripper
+	otel http.RoundTripper
+}
+
+func (d *dynamicAccountsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !IsTracingEnabled() {
+		return d.base.RoundTrip(req)
+	}
+	runtimeTracingMu.Lock()
+	active := runtimeActiveProvider
+	runtimeTracingMu.Unlock()
+	if active == ProviderOTel {
+		return d.otel.RoundTrip(req)
+	}
+	return d.base.RoundTrip(req)
+}
+
+// WrapHTTPClient instruments an outbound http.Client with OTel trace propagation
+// following the live tracing toggle.
+func WrapHTTPClient(client *http.Client) *http.Client {
+	if client == nil {
+		client = &http.Client{}
+	}
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	cloned := *client
+	cloned.Transport = &dynamicAccountsTransport{
+		base: base,
+		otel: otelhttp.NewTransport(base),
+	}
+	return &cloned
 }

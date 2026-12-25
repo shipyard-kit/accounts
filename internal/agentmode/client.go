@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"account/internal/agentproto"
+	"account/internal/observability"
 )
 
 // ClientOptions configures the HTTP client used to communicate with the
@@ -66,10 +67,10 @@ func NewClient(baseURL, token string, opts ClientOptions) (*Client, error) {
 		transport = clone
 	}
 
-	client := &http.Client{
+	client := observability.WrapHTTPClient(&http.Client{
 		Timeout:   timeout,
 		Transport: transport,
-	}
+	})
 
 	userAgent := strings.TrimSpace(opts.UserAgent)
 	if userAgent == "" {

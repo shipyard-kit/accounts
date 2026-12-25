@@ -99,6 +99,9 @@ func GinMiddleware(_ string, defaultService string) gin.HandlerFunc {
 
 func IsTracingEnabled() bool { return false }
 
+// WrapHTTPClient returns client unchanged when compiled with -tags no_apm.
+func WrapHTTPClient(client *http.Client) *http.Client { return client }
+
 func DebugTracingHandler(defaultService, _ string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
