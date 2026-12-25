@@ -21,6 +21,11 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+const (
+	defaultPostgresConnMaxIdleTime = 5 * time.Minute
+	defaultPostgresConnMaxLifetime = 30 * time.Minute
+)
+
 // Config describes how to construct a Store implementation.
 type Config struct {
 	Driver                  string
@@ -30,6 +35,45 @@ type Config struct {
 	ConnMaxLifetime         time.Duration
 	ConnMaxIdleTime         time.Duration
 	AllowSuperAdminCounting bool
+}
+
+type postgresPoolLimits struct {
+	maxOpen         int
+	maxIdle         int
+	connMaxIdleTime time.Duration
+	connMaxLifetime time.Duration
+}
+
+func resolvePostgresPoolLimits(cfg Config) postgresPoolLimits {
+	connMaxIdleTime := cfg.ConnMaxIdleTime
+	if connMaxIdleTime <= 0 {
+		connMaxIdleTime = defaultPostgresConnMaxIdleTime
+	}
+	connMaxLifetime := cfg.ConnMaxLifetime
+	if connMaxLifetime <= 0 {
+		connMaxLifetime = defaultPostgresConnMaxLifetime
+	}
+	return postgresPoolLimits{
+		maxOpen:         cfg.MaxOpenConns,
+		maxIdle:         cfg.MaxIdleConns,
+		connMaxIdleTime: connMaxIdleTime,
+		connMaxLifetime: connMaxLifetime,
+	}
+}
+
+func configurePostgresPool(db *sql.DB, cfg Config) {
+	if db == nil {
+		return
+	}
+	limits := resolvePostgresPoolLimits(cfg)
+	if limits.maxOpen > 0 {
+		db.SetMaxOpenConns(limits.maxOpen)
+	}
+	if limits.maxIdle >= 0 {
+		db.SetMaxIdleConns(limits.maxIdle)
+	}
+	db.SetConnMaxLifetime(limits.connMaxLifetime)
+	db.SetConnMaxIdleTime(limits.connMaxIdleTime)
 }
 
 // New creates a Store implementation based on the provided configuration.
@@ -51,18 +95,7 @@ func New(ctx context.Context, cfg Config) (Store, func(context.Context) error, e
 			return nil, nil, err
 		}
 
-		if cfg.MaxOpenConns > 0 {
-			db.SetMaxOpenConns(cfg.MaxOpenConns)
-		}
-		if cfg.MaxIdleConns >= 0 {
-			db.SetMaxIdleConns(cfg.MaxIdleConns)
-		}
-		if cfg.ConnMaxLifetime > 0 {
-			db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-		}
-		if cfg.ConnMaxIdleTime > 0 {
-			db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
-		}
+		configurePostgresPool(db, cfg)
 
 		if err := db.PingContext(ctx); err != nil {
 			db.Close()

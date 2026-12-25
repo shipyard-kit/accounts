@@ -73,6 +73,166 @@ func TestConfigureAdminSettingsPoolAppliesLimitsBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestBuildBusinessStoreConfigWiresLifecycleAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	defaultCfg := buildBusinessStoreConfig(config.Store{
+		Driver:       "postgres",
+		DSN:          "postgres://example/account",
+		MaxOpenConns: 8,
+		MaxIdleConns: 2,
+	})
+	if defaultCfg.ConnMaxIdleTime != config.DefaultDBConnMaxIdleTime {
+		t.Fatalf("default ConnMaxIdleTime = %v, want %v", defaultCfg.ConnMaxIdleTime, config.DefaultDBConnMaxIdleTime)
+	}
+	if defaultCfg.ConnMaxLifetime != config.DefaultDBConnMaxLifetime {
+		t.Fatalf("default ConnMaxLifetime = %v, want %v", defaultCfg.ConnMaxLifetime, config.DefaultDBConnMaxLifetime)
+	}
+
+	customCfg := buildBusinessStoreConfig(config.Store{
+		Driver:          "postgres",
+		DSN:             "postgres://example/account",
+		MaxOpenConns:    8,
+		MaxIdleConns:    2,
+		ConnMaxIdleTime: 3 * time.Minute,
+		ConnMaxLifetime: 20 * time.Minute,
+	})
+	if customCfg.ConnMaxIdleTime != 3*time.Minute || customCfg.ConnMaxLifetime != 20*time.Minute {
+		t.Fatalf("custom lifecycle = (%v, %v), want (3m, 20m)", customCfg.ConnMaxIdleTime, customCfg.ConnMaxLifetime)
+	}
+}
+
+func TestResolveAdminSettingsPoolLimitsCapsSecondaryPool(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		in   config.Store
+		want dbPoolLimits
+	}{
+		{
+			name: "caps prod yaml 30/10 to 4/1 with default lifecycle",
+			in:   config.Store{MaxOpenConns: 30, MaxIdleConns: 10},
+			want: dbPoolLimits{
+				maxOpen:         4,
+				maxIdle:         1,
+				connMaxIdleTime: config.DefaultDBConnMaxIdleTime,
+				connMaxLifetime: config.DefaultDBConnMaxLifetime,
+			},
+		},
+		{
+			name: "caps k3s override 8/2 to 4/1",
+			in:   config.Store{MaxOpenConns: 8, MaxIdleConns: 2, ConnMaxIdleTime: 2 * time.Minute, ConnMaxLifetime: 15 * time.Minute},
+			want: dbPoolLimits{
+				maxOpen:         4,
+				maxIdle:         1,
+				connMaxIdleTime: 2 * time.Minute,
+				connMaxLifetime: 15 * time.Minute,
+			},
+		},
+		{
+			name: "preserves tighter serverless override 3/1",
+			in:   config.Store{MaxOpenConns: 3, MaxIdleConns: 1},
+			want: dbPoolLimits{
+				maxOpen:         3,
+				maxIdle:         1,
+				connMaxIdleTime: config.DefaultDBConnMaxIdleTime,
+				connMaxLifetime: config.DefaultDBConnMaxLifetime,
+			},
+		},
+		{
+			name: "preserves explicit zero idle",
+			in:   config.Store{MaxOpenConns: 2, MaxIdleConns: 0},
+			want: dbPoolLimits{
+				maxOpen:         2,
+				maxIdle:         0,
+				connMaxIdleTime: config.DefaultDBConnMaxIdleTime,
+				connMaxLifetime: config.DefaultDBConnMaxLifetime,
+			},
+		},
+		{
+			name: "bounds unset store config to 4/0",
+			in:   config.Store{},
+			want: dbPoolLimits{
+				maxOpen:         4,
+				maxIdle:         0,
+				connMaxIdleTime: config.DefaultDBConnMaxIdleTime,
+				connMaxLifetime: config.DefaultDBConnMaxLifetime,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveAdminSettingsPoolLimits(tc.in)
+			if got != tc.want {
+				t.Fatalf("resolveAdminSettingsPoolLimits(%+v) = %+v, want %+v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigureAdminSettingsPoolCapsLargeConfigAndReapsIdle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("caps open conns and reaps idle", func(t *testing.T) {
+		t.Parallel()
+		db, err := sql.Open("sqlite3", ":memory:")
+		if err != nil {
+			t.Fatalf("open test database: %v", err)
+		}
+		defer db.Close()
+
+		configureAdminSettingsPool(db, config.Store{
+			MaxOpenConns:    30,
+			MaxIdleConns:    10,
+			ConnMaxIdleTime: 25 * time.Millisecond,
+			ConnMaxLifetime: time.Minute,
+		})
+
+		if got := db.Stats().MaxOpenConnections; got != 4 {
+			t.Fatalf("max open connections = %d, want 4", got)
+		}
+		if err := db.Ping(); err != nil {
+			t.Fatalf("ping: %v", err)
+		}
+
+		// database/sql's background connectionCleaner enforces a 1s minimum tick.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if db.Stats().MaxIdleTimeClosed >= 1 {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("expected MaxIdleTimeClosed >= 1, got stats %+v", db.Stats())
+	})
+
+	t.Run("closes aged connection at max lifetime", func(t *testing.T) {
+		t.Parallel()
+		db, err := sql.Open("sqlite3", ":memory:")
+		if err != nil {
+			t.Fatalf("open test database: %v", err)
+		}
+		defer db.Close()
+
+		configureAdminSettingsPool(db, config.Store{
+			MaxOpenConns:    30,
+			MaxIdleConns:    10,
+			ConnMaxIdleTime: time.Minute,
+			ConnMaxLifetime: 25 * time.Millisecond,
+		})
+		if err := db.Ping(); err != nil {
+			t.Fatalf("ping: %v", err)
+		}
+		time.Sleep(40 * time.Millisecond)
+		if err := db.Ping(); err != nil {
+			t.Fatalf("second ping after lifetime expiry: %v", err)
+		}
+		if got := db.Stats().MaxLifetimeClosed; got < 1 {
+			t.Fatalf("expected MaxLifetimeClosed >= 1, got stats %+v", db.Stats())
+		}
+	})
+}
+
 func TestBillingSchemaStatementsCoverSharedAccountingControlPlane(t *testing.T) {
 	t.Parallel()
 
