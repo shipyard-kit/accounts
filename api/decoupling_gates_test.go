@@ -33,9 +33,13 @@ func TestDisableLegacyAgentServerRoutes(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/agent-server/v1/users"},
-		{http.MethodPost, "/api/agent-server/v1/status"},
 		{http.MethodGet, "/api/agent-server/v1/nodes"},
+		{http.MethodGet, "/api/agent-server/v1/subscription"},
+		{http.MethodGet, "/api/agent-server/v1/regional-pools"},
+		{http.MethodGet, "/api/agent-server/v1/managed-config"},
+		{http.MethodGet, "/api/agent-server/v1/users"},
+		{http.MethodGet, "/api/agent-server/v1/users/events"},
+		{http.MethodPost, "/api/agent-server/v1/status"},
 		{http.MethodGet, "/api/agent/nodes"},
 		{http.MethodPost, "/api/internal/nodes/heartbeat"},
 		{http.MethodPost, "/api/observability/internal/xconnect/identity"},
@@ -56,6 +60,27 @@ func TestDisableLegacyAgentServerRoutes(t *testing.T) {
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d, want 200", path, w.Code)
+		}
+	}
+
+	// Active overlapping subscription-sync, auth, and Core API v1 routes must stay registered.
+	for _, tc := range []struct {
+		path    string
+		want401 bool
+	}{
+		{path: "/api/auth/sync/subscription"},
+		{path: "/api/auth/sync/subscription/vless"},
+		{path: "/api/auth/registration-policy"},
+		{path: "/v1/tenants/t1/entitlements", want401: true},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code == http.StatusNotFound {
+			t.Fatalf("GET %s returned 404; active route must remain registered", tc.path)
+		}
+		if tc.want401 && w.Code != http.StatusUnauthorized {
+			t.Fatalf("GET %s = %d, want 401 (registered)", tc.path, w.Code)
 		}
 	}
 }
