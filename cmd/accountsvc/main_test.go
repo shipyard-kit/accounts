@@ -357,3 +357,30 @@ func TestBootstrapPreservesExistingIdentitiesAcrossRepeatedStartup(t *testing.T)
 		t.Fatal("bootstrap changed existing identity state")
 	}
 }
+
+func TestLegacyAgentServerEnvFlagCompatibility(t *testing.T) {
+	const key = "ACCOUNTS_ENABLE_LEGACY_AGENT_SERVER_ROUTES"
+	for _, tc := range []struct {
+		name  string
+		value string
+		set   bool
+		want  bool
+	}{
+		{name: "unset defaults true", set: false, want: true},
+		{name: "prod false", value: "false", set: true, want: false},
+		{name: "uppercase false", value: " FALSE ", set: true, want: false},
+		{name: "zero false", value: "0", set: true, want: false},
+		{name: "explicit true", value: "true", set: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.set {
+				t.Setenv(key, tc.value)
+			} else {
+				t.Setenv(key, "")
+			}
+			if got := envBoolDefault(key, true); got != tc.want {
+				t.Fatalf("envBoolDefault(%q, true) with value=%q = %v, want %v", key, tc.value, got, tc.want)
+			}
+		})
+	}
+}

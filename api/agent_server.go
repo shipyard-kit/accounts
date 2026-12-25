@@ -593,8 +593,6 @@ func (h *handler) reportAgentStatus(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-var _ = agentserver.Identity{}
-
 const reviewEntry = "us-xconnect-01.svc.plus"
 
 func reviewNodeKey(nodeID, agentID string) string {
