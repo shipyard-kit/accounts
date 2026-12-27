@@ -76,7 +76,7 @@ spec:
         - name: OAUTH_GOOGLE_REDIRECT_URL
           value: "https://accounts.svc.plus/api/auth/oauth/callback/google"
         - name: ALLOWED_ORIGINS
-          value: "https://console.svc.plus,https://console-serverless-prod.svc.plus,https://accounts.svc.plus"
+          value: "https://console.svc.plus,https://console-serverless-prod.svc.plus,https://accounts.svc.plus,https://xworkmate-remote-desktop.svc.plus"
         - name: GITHUB_CLIENT_SECRET
           valueFrom:
             secretKeyRef:

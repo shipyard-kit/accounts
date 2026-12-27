@@ -2246,11 +2246,22 @@ func (h *handler) setSessionCookie(c *gin.Context, token string, expiresAt time.
 	if maxAge < 0 {
 		maxAge = 0
 	}
-	secure := c.Request.TLS != nil
+	secure := requestIsHTTPS(c)
 	c.SetSameSite(http.SameSiteLaxMode)
 
 	domain := h.cookieDomainFor(c)
 	c.SetCookie(sessionCookieName, token, maxAge, "/", domain, secure, true)
+}
+
+func requestIsHTTPS(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if c.Request.TLS != nil {
+		return true
+	}
+	forwardedProto := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(forwardedProto, "https")
 }
 
 // cookieDomainFor returns the Domain attribute for the session cookie, or the
