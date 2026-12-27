@@ -181,7 +181,7 @@ func (h *handler) requestAccountDeletion(c *gin.Context) {
 		h.removeMFAChallengesForUser(user.ID)
 		h.removeReactivationCode(user.Email)
 		c.SetSameSite(http.SameSiteLaxMode)
-		c.SetCookie(sessionCookieName, "", -1, "/", h.cookieDomainFor(c), c.Request.TLS != nil, true)
+		c.SetCookie(sessionCookieName, "", -1, "/", h.cookieDomainFor(c), requestIsHTTPS(c), true)
 		c.JSON(http.StatusAccepted, gin.H{"requestId": receipt.ID, "requestedAt": receipt.RequestedAt, "status": "pending"})
 	}
 }

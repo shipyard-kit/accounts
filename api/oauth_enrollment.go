@@ -72,16 +72,36 @@ func oauthRecordKey(kind, token string) string {
 	return "oauth:" + kind + ":" + hex.EncodeToString(sum[:])
 }
 
+const allowedCrossOriginOAuthReturnHost = "xworkmate-remote-desktop.svc.plus"
+
+func hasWhitespaceOrControl(value string) bool {
+	return strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || r < 0x20 || r == 0x7f
+	}) >= 0
+}
+
 func oauthReturnPath(value string) string {
-	if len(value) > 1024 || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") ||
-		strings.ContainsRune(value, '\\') || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+	if len(value) > 1024 || strings.ContainsRune(value, '\\') || hasWhitespaceOrControl(value) {
 		return ""
+	}
+	if strings.HasPrefix(value, "/") {
+		if strings.HasPrefix(value, "//") {
+			return ""
+		}
+		parsed, err := url.Parse(value)
+		if err != nil || parsed.Host != "" || parsed.IsAbs() || strings.HasPrefix(parsed.Path, "//") || strings.ContainsRune(parsed.Path, '\\') {
+			return ""
+		}
+		return value
 	}
 	parsed, err := url.Parse(value)
-	if err != nil || parsed.Host != "" || parsed.IsAbs() || strings.HasPrefix(parsed.Path, "//") || strings.ContainsRune(parsed.Path, '\\') {
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || !strings.EqualFold(parsed.Host, allowedCrossOriginOAuthReturnHost) ||
+		parsed.User != nil || parsed.Opaque != "" || strings.HasPrefix(parsed.Path, "//") || strings.ContainsRune(parsed.Path, '\\') {
 		return ""
 	}
-	return value
+	parsed.Scheme = "https"
+	parsed.Host = allowedCrossOriginOAuthReturnHost
+	return parsed.String()
 }
 
 func (h *handler) newOAuthRecord(ctx context.Context, kind string, value any, ttl time.Duration, browserHash string) (string, error) {
@@ -506,7 +526,11 @@ func redirectOAuthLinkResult(c *gin.Context, intent oauthIntent, query url.Value
 		}
 	}
 	target.RawQuery = values.Encode()
-	c.Redirect(oauthRedirectStatus(c), intent.Frontend+target.String())
+	destination := intent.Frontend + target.String()
+	if target.IsAbs() {
+		destination = target.String()
+	}
+	c.Redirect(oauthRedirectStatus(c), destination)
 }
 
 // completeOAuthLink binds an OAuth identity to the already-authenticated web
