@@ -132,7 +132,7 @@ func (h *handler) validateOAuthFrontend(origin string) string {
 		// These production Portal hosts share the Accounts backend; keep this
 		// allowlist scoped to OAuth and never accept sibling domains by suffix.
 		switch origin {
-		case "https://xconnect.svc.plus", "https://xworktech.com", "https://console.svc.plus":
+		case "https://xconnect.svc.plus", "https://xworktech.com", "https://console.svc.plus", "https://xworkmate.svc.plus":
 			return origin
 		}
 	}
