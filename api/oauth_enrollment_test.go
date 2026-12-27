@@ -181,18 +181,18 @@ func TestOAuthCallbackRequiresStateFromStart(t *testing.T) {
 func TestOAuthProductionBrandReturnOrigins(t *testing.T) {
 	h := &handler{store: store.NewMemoryStore()}
 	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "svc.plus")
-	for _, origin := range []string{"https://xconnect.svc.plus", "https://xworktech.com"} {
+	for _, origin := range []string{"https://xconnect.svc.plus", "https://xworktech.com", "https://console.svc.plus", "https://xworkmate.svc.plus"} {
 		if h.validateOAuthFrontend(origin) != origin {
 			t.Fatalf("approved production Portal origin did not resolve: %s", origin)
 		}
 	}
-	for _, origin := range []string{"http://xconnect.svc.plus", "https://xconnect.svc.plus.external.invalid", "https://xconnect.svc.plus@external.invalid"} {
+	for _, origin := range []string{"http://xconnect.svc.plus", "http://xworkmate.svc.plus", "https://xworkmate.svc.plus.external.invalid", "https://xconnect.svc.plus.external.invalid", "https://xconnect.svc.plus@external.invalid"} {
 		if h.validateOAuthFrontend(origin) != "" {
 			t.Fatalf("unexpected OAuth origin accepted: %s", origin)
 		}
 	}
 	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "example.invalid")
-	if h.validateOAuthFrontend("https://xconnect.svc.plus") != "" {
+	if h.validateOAuthFrontend("https://xconnect.svc.plus") != "" || h.validateOAuthFrontend("https://xworkmate.svc.plus") != "" {
 		t.Fatal("non-production Accounts must not use the production Portal handoff")
 	}
 }
