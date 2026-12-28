@@ -12,11 +12,12 @@ import (
 )
 
 func TestDebugTracingHandlerAuthAndTTLRevert(t *testing.T) {
-	t.Setenv("DD_TRACE_ENABLED", "false")
-	t.Setenv("DD_AGENT_HOST", "127.0.0.1")
-	t.Setenv("DD_TRACE_AGENT_PORT", "19529")
 	recordConfiguredTracingState(ProviderNone, "web-saas-accounts")
-
+	if _, err := SetTracingDebugEnabled("web-saas-accounts", true, time.Second); err == nil {
+		t.Fatal("must not start an unconfigured tracer")
+	}
+	recordConfiguredTracingState(ProviderOTel, "web-saas-accounts")
+	defer recordConfiguredTracingState(ProviderNone, "web-saas-accounts")
 	h := DebugTracingHandler("web-saas-accounts", "secret-internal-token")
 
 	// Unauthorized request rejected.
@@ -43,10 +44,10 @@ func TestDebugTracingHandlerAuthAndTTLRevert(t *testing.T) {
 		t.Fatalf("expected enabled with TTL, got %+v", st)
 	}
 
-	// Wait for TTL auto-revert back to defaultEnabled (false).
+	// Wait for TTL auto-revert back to configured OTel.
 	time.Sleep(220 * time.Millisecond)
-	if IsTracingEnabled() {
-		t.Fatalf("expected tracing to auto-revert to false after TTL expiry")
+	if !IsTracingEnabled() || GetTracingDebugStatus("web-saas-accounts").ExpiresAt != nil {
+		t.Fatalf("expected runtime defaults after TTL expiry")
 	}
 
 	// Explicit disable via JSON body works cleanly.

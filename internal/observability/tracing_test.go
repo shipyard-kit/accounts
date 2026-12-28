@@ -24,49 +24,25 @@ func TestResolveTracingProvider(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to ddtrace when OTel is absent or disabled", func(t *testing.T) {
+	t.Run("no implicit vendor tracer", func(t *testing.T) {
+		t.Setenv("DD_AGENT_HOST", "localhost")
+		t.Setenv("DD_TRACE_ENABLED", "true")
 		t.Setenv("TRACING_PROVIDER", "")
 		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-		t.Setenv("DD_AGENT_HOST", "datakit-service.observability-sit.svc")
-		t.Setenv("DD_TRACE_ENABLED", "")
-		if got := ResolveTracingProvider(); got != ProviderDDTrace {
-			t.Fatalf("got %q, want %q", got, ProviderDDTrace)
+		if ResolveTracingProvider() != ProviderNone {
+			t.Fatal("unexpected fallback")
 		}
-
-		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://otel:4317")
-		t.Setenv("OTEL_SDK_DISABLED", "true")
-		if got := ResolveTracingProvider(); got != ProviderDDTrace {
-			t.Fatalf("got %q, want %q", got, ProviderDDTrace)
-		}
-	})
-
-	t.Run("honors explicit override and defaults to none", func(t *testing.T) {
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://localhost:4318/v1/traces")
 		t.Setenv("TRACING_PROVIDER", "ddtrace")
-		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://otel:4317")
-		t.Setenv("DD_AGENT_HOST", "datakit-service.observability-sit.svc")
-		if got := ResolveTracingProvider(); got != ProviderDDTrace {
-			t.Fatalf("got %q, want %q", got, ProviderDDTrace)
+		if ResolveTracingProvider() != ProviderNone {
+			t.Fatal("unexpected vendor provider")
 		}
-
-		t.Setenv("TRACING_PROVIDER", "")
-		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-		t.Setenv("DD_AGENT_HOST", "")
-		if got := ResolveTracingProvider(); got != ProviderNone {
-			t.Fatalf("got %q, want %q", got, ProviderNone)
+		t.Setenv("TRACING_PROVIDER", "otel")
+		t.Setenv("OTEL_SDK_DISABLED", "true")
+		if ResolveTracingProvider() != ProviderNone {
+			t.Fatal("disable ignored")
 		}
 	})
-}
-
-func TestDDTraceAgentAddr(t *testing.T) {
-	t.Setenv("DD_AGENT_HOST", "datakit-service.observability-prod.svc")
-	t.Setenv("DD_TRACE_AGENT_PORT", "")
-	if got := DDTraceAgentAddr(); got != "datakit-service.observability-prod.svc:9529" {
-		t.Fatalf("got %q", got)
-	}
-	t.Setenv("DD_TRACE_AGENT_PORT", "19529")
-	if got := DDTraceAgentAddr(); got != "datakit-service.observability-prod.svc:19529" {
-		t.Fatalf("got %q", got)
-	}
 }
 
 func TestConfigureSetsW3CPropagator(t *testing.T) {

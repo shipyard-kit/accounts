@@ -1416,7 +1416,7 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 					case <-ctx.Done():
 						return
 					case <-ticker.C:
-						if err := agentRegistry.Load(ctx); err != nil {
+						if err := observability.RunTask(ctx, "agents.registry.reload", agentRegistry.Load); err != nil {
 							logger.Warn("failed to reload agents from store", "err", err)
 						} else {
 							// logger.Debug("reloaded agents from store", "count", len(agentRegistry.Agents()))
