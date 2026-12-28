@@ -436,6 +436,9 @@ func TestGuanceAdapterWireProtocolAndZeroTokenLeak(t *testing.T) {
 		gotQuery = r.URL.RawQuery
 		gotToken = r.Header.Get("x-token")
 		gotSDK = r.Header.Get("x-gfeature-sdk")
+		if r.Header.Values("x-gfeature-sdk") != nil {
+			t.Error("unexpected SDK scope header on " + r.URL.Path)
+		}
 		_, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
@@ -470,7 +473,7 @@ func TestGuanceAdapterWireProtocolAndZeroTokenLeak(t *testing.T) {
 	if !strings.Contains(gotQuery, "environment=prod") || !strings.Contains(gotQuery, "to_headless=true") || !strings.Contains(gotQuery, "project=xworkmate") {
 		t.Fatalf("unexpected query = %q", gotQuery)
 	}
-	if gotToken != secretToken || gotSDK != "go" {
+	if gotToken != secretToken || gotSDK != "" {
 		t.Fatalf("headers mismatch: gotTokenMatch=%v sdk=%q", gotToken == secretToken, gotSDK)
 	}
 	if len(res.Flags) != 3 || res.Flags[0].Value != true {

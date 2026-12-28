@@ -71,7 +71,8 @@ func (g *GuanceAdapter) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-token", g.token)
-	req.Header.Set("x-gfeature-sdk", "go")
+	// DataWay rejects the optional SDK marker "go" with INVALID_SCOPE.
+	// Use the Go HTTP transport user agent, as this is a direct OFREP client.
 }
 
 func (g *GuanceAdapter) EvaluateFlag(ctx context.Context, entry FlagDefinition, tc TrustedContext) (EvaluationResult, error) {
