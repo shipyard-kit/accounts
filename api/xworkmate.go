@@ -340,7 +340,96 @@ func (h *handler) buildSessionUser(ctx context.Context, host string, user *store
 	return payload, nil
 }
 
-func buildXWorkmateProfileResponse(access *xworkmateAccessContext, profile *store.XWorkmateProfile, tokenConfigured gin.H) gin.H {
+func buildXWorkmateSessionContext(access *xworkmateAccessContext, user *store.User, profile *store.XWorkmateProfile) gin.H {
+	tenantID := ""
+	if access != nil && access.Tenant != nil {
+		tenantID = strings.TrimSpace(access.Tenant.ID)
+	}
+	userID := ""
+	rawRole := ""
+	if user != nil {
+		userID = strings.TrimSpace(user.ID)
+		rawRole = strings.ToLower(strings.TrimSpace(user.Role))
+	}
+
+	role := "tenant"
+	switch rawRole {
+	case store.RoleRoot, store.RoleAdmin:
+		role = "admin"
+	case store.RoleOperator:
+		role = "operator"
+	default:
+		if access != nil && access.Tenant != nil && access.Tenant.Edition == store.SharedPublicTenantEdition && access.CanManageTenant {
+			role = "admin"
+		}
+	}
+
+	roles := make([]string, 0, 2)
+	addRole := func(value string) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			return
+		}
+		for _, existing := range roles {
+			if existing == value {
+				return
+			}
+		}
+		roles = append(roles, value)
+	}
+	if rawRole != "" {
+		addRole(rawRole)
+	} else {
+		addRole(store.RoleUser)
+	}
+	if access != nil && access.MembershipRole != "" {
+		addRole(access.MembershipRole)
+	}
+
+	bridgeServerURL := ""
+	if profile != nil {
+		bridgeServerURL = strings.TrimSpace(profile.BridgeServerURL)
+	}
+	llmGatewayURL := strings.TrimSpace(os.Getenv("XWORKMATE_LLM_GATEWAY_PUBLIC_URL"))
+
+	backupPrefix := ""
+	sessionSyncPrefix := ""
+	workspaceRootHint := ""
+	if tenantID != "" {
+		backupPrefix = fmt.Sprintf("tenants/%s/backups/", tenantID)
+		sessionSyncPrefix = fmt.Sprintf("tenants/%s/sessions/", tenantID)
+		workspaceRootHint = fmt.Sprintf("/mnt/xworkmate/tenants/%s/workspaces", tenantID)
+	}
+	memoryNamespace := ""
+	if tenantID != "" && userID != "" {
+		memoryNamespace = fmt.Sprintf("tenant:%s:user:%s", tenantID, userID)
+	}
+
+	litellmPanelMode := "tenant-readonly"
+	if role == "admin" || role == "operator" {
+		litellmPanelMode = "admin"
+	}
+
+	return gin.H{
+		"tenantId":          tenantID,
+		"userId":            userID,
+		"role":              role,
+		"roles":             roles,
+		"bridgeServerUrl":   bridgeServerURL,
+		"llmGatewayUrl":     llmGatewayURL,
+		"backupPrefix":      backupPrefix,
+		"sessionSyncPrefix": sessionSyncPrefix,
+		"memoryNamespace":   memoryNamespace,
+		"workspaceRootHint": workspaceRootHint,
+		"capabilities": gin.H{
+			"litellmPanelMode":              litellmPanelMode,
+			"mcpManagerNonAdminStdio":       false,
+			"isolatedWorkspacesDesktopMode": "cloud-workspace-sync",
+		},
+	}
+}
+
+func buildXWorkmateProfileResponse(access *xworkmateAccessContext, user *store.User, profile *store.XWorkmateProfile, tokenConfigured gin.H) gin.H {
 	resolvedProfile := gin.H{
 		"BRIDGE_SERVER_URL":  "",
 		"bridgeServerOrigin": "",
@@ -373,6 +462,7 @@ func buildXWorkmateProfileResponse(access *xworkmateAccessContext, profile *stor
 		"canManageTenant":     access.CanManageTenant,
 		"profile":             resolvedProfile,
 		"tokenConfigured":     tokenConfigured,
+		"sessionContext":      buildXWorkmateSessionContext(access, user, profile),
 	}
 }
 
@@ -587,7 +677,7 @@ func (h *handler) getXWorkmateProfile(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, buildXWorkmateProfileResponse(access, profile, tokenConfigured))
+	c.JSON(http.StatusOK, buildXWorkmateProfileResponse(access, user, profile, tokenConfigured))
 }
 
 func (h *handler) getXWorkmateProfileSync(c *gin.Context) {
@@ -841,7 +931,7 @@ func (h *handler) updateXWorkmateProfile(c *gin.Context) {
 		tokenConfigured = buildXWorkmateTokenConfiguredWithVaultStatus(profile, statusByTarget)
 	}
 
-	c.JSON(http.StatusOK, buildXWorkmateProfileResponse(access, profile, tokenConfigured))
+	c.JSON(http.StatusOK, buildXWorkmateProfileResponse(access, user, profile, tokenConfigured))
 }
 
 func (h *handler) getXWorkmateSecrets(c *gin.Context) {
