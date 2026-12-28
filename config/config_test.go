@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -192,5 +193,44 @@ func TestLoadAccountProdYAMLHasLifecycleDefaults(t *testing.T) {
 	}
 	if cfg.Store.ConnMaxLifetime != 30*time.Minute {
 		t.Fatalf("account-prod.yaml ConnMaxLifetime = %v, want 30m", cfg.Store.ConnMaxLifetime)
+	}
+}
+
+func TestAccountProdYAMLDisallowsRetiredAndLoopbackOrigins(t *testing.T) {
+	cfg, err := Load("account-prod.yaml")
+	if err != nil {
+		t.Fatalf("load account-prod.yaml: %v", err)
+	}
+
+	forbiddenSubstrings := []string{
+		"127.0.0.1:18789",
+		"localhost:18789",
+		"openclawdbot.svc.plus",
+		"localhost",
+		"127.0.0.1",
+	}
+	for _, origin := range cfg.Server.AllowedOrigins {
+		lower := strings.ToLower(strings.TrimSpace(origin))
+		for _, forbidden := range forbiddenSubstrings {
+			if strings.Contains(lower, forbidden) {
+				t.Errorf("account-prod.yaml allowedOrigins must not contain %q (found %q)", forbidden, origin)
+			}
+		}
+	}
+
+	requiredOrigins := map[string]bool{
+		"https://accounts.svc.plus":                false,
+		"https://console.svc.plus":                 false,
+		"https://console-serverless-prod.svc.plus": false,
+	}
+	for _, origin := range cfg.Server.AllowedOrigins {
+		if _, ok := requiredOrigins[origin]; ok {
+			requiredOrigins[origin] = true
+		}
+	}
+	for origin, found := range requiredOrigins {
+		if !found {
+			t.Errorf("account-prod.yaml allowedOrigins missing required production origin %q", origin)
+		}
 	}
 }
