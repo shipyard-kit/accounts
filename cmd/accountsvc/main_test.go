@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -385,6 +386,39 @@ func TestEnsureSharedXWorkmateProfileSkipsWhenBridgeIsNotConfigured(t *testing.T
 	_, err = st.GetXWorkmateProfile(ctx, store.SharedXWorkmateTenantID, "", store.XWorkmateProfileScopeTenantShared)
 	if err != store.ErrXWorkmateProfileNotFound {
 		t.Fatalf("expected no shared profile without a bridge endpoint, got %v", err)
+	}
+}
+
+func TestBundledAccountsCORSOrigins(t *testing.T) {
+	t.Setenv(allowedOriginsEnv, "")
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAIN", "")
+	t.Setenv("XWORKMATE_SHARED_TENANT_DOMAINS", "")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	for _, name := range []string{"account.yaml", "account-dev.yaml", "account-uat.yaml", "account-prod.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.Load(filepath.Join("..", "..", "config", name))
+			if err != nil {
+				t.Fatalf("load bundled config: %v", err)
+			}
+
+			cors := buildCORSConfig(logger, cfg.Server, nil)
+			if cors.AllowAllOrigins || cors.AllowOriginFunc == nil {
+				t.Fatal("expected an explicit origin policy")
+			}
+			for _, origin := range []string{
+				"https://openclawdbot.svc.plus",
+				"http://localhost:18789",
+				"http://127.0.0.1:18789",
+			} {
+				if cors.AllowOriginFunc(origin) {
+					t.Errorf("bundled CORS policy unexpectedly allows %q", origin)
+				}
+			}
+			if !cors.AllowOriginFunc("https://console.svc.plus") {
+				t.Error("bundled CORS policy must allow the console origin")
+			}
+		})
 	}
 }
 
