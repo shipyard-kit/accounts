@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
+	"errors"
 )
 
 const (
@@ -24,7 +24,6 @@ const (
 
 var (
 	runtimeTracingEnabled atomic.Bool
-	ddTracerStarted       atomic.Bool
 	runtimeTracingMu      sync.Mutex
 	runtimeDefaultEnabled bool
 	runtimeActiveProvider = ProviderNone
@@ -57,9 +56,6 @@ func recordConfiguredTracingState(provider, service string) {
 	enabled := provider != ProviderNone
 	runtimeDefaultEnabled = enabled
 	runtimeTracingEnabled.Store(enabled)
-	if provider == ProviderDDTrace {
-		ddTracerStarted.Store(true)
-	}
 	if runtimeRevertTimer != nil {
 		runtimeRevertTimer.Stop()
 		runtimeRevertTimer = nil
@@ -73,14 +69,13 @@ func GetTracingDebugStatus(defaultService string) TracingDebugStatus {
 	defer runtimeTracingMu.Unlock()
 	svc := runtimeServiceName
 	if strings.TrimSpace(svc) == "" {
-		svc = DDTraceServiceName(defaultService)
+		svc = firstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), defaultService)
 	}
 	st := TracingDebugStatus{
 		Service:        svc,
 		Provider:       runtimeActiveProvider,
 		Enabled:        runtimeTracingEnabled.Load(),
 		DefaultEnabled: runtimeDefaultEnabled,
-		AgentAddr:      DDTraceAgentAddr(),
 	}
 	if !runtimeExpiresAt.IsZero() && time.Now().Before(runtimeExpiresAt) {
 		iso := runtimeExpiresAt.UTC().Format(time.RFC3339)
@@ -104,7 +99,7 @@ func SetTracingDebugEnabled(defaultService string, enabled bool, ttl time.Durati
 	}
 	runtimeExpiresAt = time.Time{}
 
-	svc := DDTraceServiceName(defaultService)
+	svc := firstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), defaultService)
 	runtimeServiceName = svc
 
 	if !enabled {
@@ -114,38 +109,12 @@ func SetTracingDebugEnabled(defaultService string, enabled bool, ttl time.Durati
 			Provider:       runtimeActiveProvider,
 			Enabled:        false,
 			DefaultEnabled: runtimeDefaultEnabled,
-			AgentAddr:      DDTraceAgentAddr(),
 		}, nil
 	}
 
-	if runtimeActiveProvider == ProviderNone {
-		if !ddTracerStarted.Load() {
-			if envFlag := strings.ToLower(strings.TrimSpace(os.Getenv("DD_TRACE_ENABLED"))); envFlag == "false" || envFlag == "0" {
-				_ = os.Setenv("DD_TRACE_ENABLED", "true")
-			}
-			opts := []tracer.StartOption{
-				tracer.WithService(svc),
-				tracer.WithEnv(firstNonEmpty(
-					os.Getenv("DD_ENV"),
-					os.Getenv("OTEL_ENVIRONMENT"),
-					os.Getenv("DEPLOY_ENV"),
-					os.Getenv("RUNTIME_ENV"),
-					os.Getenv("ENVIRONMENT"),
-					"unknown",
-				)),
-				tracer.WithAgentAddr(DDTraceAgentAddr()),
-			}
-			if version := strings.TrimSpace(os.Getenv("DD_VERSION")); version != "" {
-				opts = append(opts, tracer.WithServiceVersion(version))
-			}
-			if err := tracer.Start(opts...); err != nil {
-				return TracingDebugStatus{}, err
-			}
-			ddTracerStarted.Store(true)
-		}
-		runtimeActiveProvider = ProviderDDTrace
+	if runtimeActiveProvider != ProviderOTel {
+		return TracingDebugStatus{}, errors.New("OpenTelemetry is not configured at startup")
 	}
-
 	runtimeTracingEnabled.Store(true)
 
 	if ttl <= 0 {
@@ -172,7 +141,6 @@ func SetTracingDebugEnabled(defaultService string, enabled bool, ttl time.Durati
 		Provider:         runtimeActiveProvider,
 		Enabled:          true,
 		DefaultEnabled:   runtimeDefaultEnabled,
-		AgentAddr:        DDTraceAgentAddr(),
 		ExpiresAt:        &iso,
 		RemainingSeconds: int64(time.Until(expires).Seconds()),
 	}, nil

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"account/internal/agentproto"
+	"account/internal/observability"
 	"account/internal/store"
 	"log/slog"
 )
@@ -287,6 +288,10 @@ func (r *Registry) RegisterAgent(agentID string, groups []string) Identity {
 
 // Load populates the registry from the persistence store.
 func (r *Registry) Load(ctx context.Context) error {
+	return observability.RunTask(ctx, "agents.registry.load", r.load)
+}
+
+func (r *Registry) load(ctx context.Context) error {
 	if r.store == nil {
 		return nil
 	}

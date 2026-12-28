@@ -98,7 +98,7 @@ func firstNonEmpty(values ...string) string {
 func TraceLogAttrs(ctx context.Context) []any {
 	spanContext := trace.SpanContextFromContext(ctx)
 	if !spanContext.IsValid() {
-		return DDTraceSpanAttrs(ctx, "web-saas-accounts")
+		return RuntimeLogAttrs("web-saas-accounts")
 	}
 	attrs := RuntimeLogAttrs("web-saas-accounts")
 	return append(attrs,
