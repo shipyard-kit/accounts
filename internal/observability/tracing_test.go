@@ -126,3 +126,43 @@ func TestWrapHTTPClientOTelPropagation(t *testing.T) {
 		t.Fatalf("expected traceparent header to be injected")
 	}
 }
+
+func TestConfigureInitializesMeterProviderFromMetricsEndpoint(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	prevMP := otel.GetMeterProvider()
+	prevProp := otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetMeterProvider(prevMP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://127.0.0.1:4318/v1/metrics")
+	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+	t.Setenv("OTEL_SDK_DISABLED", "false")
+
+	shutdown, err := Configure(context.Background(), "web-saas-accounts")
+	if err != nil {
+		t.Fatalf("Configure with metrics endpoint failed: %v", err)
+	}
+	t.Cleanup(func() { _ = shutdown(context.Background()) })
+
+	if otel.GetMeterProvider() == prevMP {
+		t.Fatalf("expected Configure to register a new MeterProvider")
+	}
+}
+
+func TestResolveOTLPMetricsEndpointFallback(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.observability-prod.svc:4318/")
+	if got := resolveOTLPMetricsEndpoint(); got != "http://collector.observability-prod.svc:4318/v1/metrics" {
+		t.Fatalf("got %q, want http://collector.observability-prod.svc:4318/v1/metrics", got)
+	}
+
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://gfeature-collector:4318/v1/metrics")
+	if got := resolveOTLPMetricsEndpoint(); got != "http://gfeature-collector:4318/v1/metrics" {
+		t.Fatalf("explicit metrics endpoint ignored, got %q", got)
+	}
+}

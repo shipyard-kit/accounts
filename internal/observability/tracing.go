@@ -36,7 +36,9 @@ func ResolveTracingProvider() string {
 func ConfigureTracing(ctx context.Context, service string) (func(context.Context) error, string, error) {
 	provider := ResolveTracingProvider()
 	shutdown := func(context.Context) error { return nil }
-	if provider == ProviderOTel {
+	wantOTel := provider == ProviderOTel ||
+		(!strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED")), "true") && resolveOTLPMetricsEndpoint() != "")
+	if wantOTel {
 		var err error
 		shutdown, err = Configure(ctx, service)
 		if err != nil {

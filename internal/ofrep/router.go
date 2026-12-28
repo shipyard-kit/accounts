@@ -2,6 +2,7 @@ package ofrep
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -90,12 +91,15 @@ func (r *StaticRouter) ResolveBackend(flagKey string) BackendID {
 }
 
 // EvaluateFlag evaluates one public flag through its statically routed backend
-// with a hard timeout fail-safe.
-func (r *StaticRouter) EvaluateFlag(ctx context.Context, entry FlagDefinition, tc TrustedContext) (EvaluationResult, BackendID, bool) {
+// with a hard timeout fail-safe. When fallback occurs, fallbackReason contains
+// the sanitized upstream error description.
+func (r *StaticRouter) EvaluateFlag(ctx context.Context, entry FlagDefinition, tc TrustedContext) (EvaluationResult, BackendID, string) {
 	backendID := r.ResolveBackend(entry.Key)
 	adapter, ok := r.adapters[backendID]
 	if !ok {
-		return failSafeResult(entry), backendID, true
+		reason := "adapter not registered"
+		slog.WarnContext(ctx, "ofrep_upstream_fallback", "backend", string(backendID), "flag", entry.Key, "err", reason)
+		return failSafeResult(entry), backendID, reason
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, r.timeout)
@@ -103,14 +107,17 @@ func (r *StaticRouter) EvaluateFlag(ctx context.Context, entry FlagDefinition, t
 
 	res, err := adapter.EvaluateFlag(callCtx, entry, tc)
 	if err != nil {
-		return failSafeResult(entry), backendID, true
+		reason := err.Error()
+		slog.WarnContext(ctx, "ofrep_upstream_fallback", "backend", string(backendID), "flag", entry.Key, "err", reason)
+		return failSafeResult(entry), backendID, reason
 	}
-	return res, backendID, false
+	return res, backendID, ""
 }
 
 // EvaluateAllPublicFlags groups public flags by statically routed backend and
 // evaluates each group with a hard timeout fail-safe (zero cross-backend fallback).
-func (r *StaticRouter) EvaluateAllPublicFlags(ctx context.Context, entries []FlagDefinition, tc TrustedContext) ([]EvaluationResult, bool) {
+// When any backend falls back, fallbackReason contains the sanitized upstream error.
+func (r *StaticRouter) EvaluateAllPublicFlags(ctx context.Context, entries []FlagDefinition, tc TrustedContext) ([]EvaluationResult, string) {
 	groups := make(map[BackendID][]FlagDefinition)
 	order := make([]BackendID, 0, 3)
 	for _, entry := range entries {
@@ -122,13 +129,17 @@ func (r *StaticRouter) EvaluateAllPublicFlags(ctx context.Context, entries []Fla
 	}
 
 	byKey := make(map[string]EvaluationResult, len(entries))
-	anyFallback := false
+	fallbackReason := ""
 
 	for _, bid := range order {
 		groupEntries := groups[bid]
 		adapter, ok := r.adapters[bid]
 		if !ok {
-			anyFallback = true
+			reason := "adapter not registered"
+			if fallbackReason == "" {
+				fallbackReason = reason
+			}
+			slog.WarnContext(ctx, "ofrep_upstream_fallback", "backend", string(bid), "scope", "bulk", "err", reason)
 			for _, e := range groupEntries {
 				byKey[e.Key] = failSafeResult(e)
 			}
@@ -139,7 +150,11 @@ func (r *StaticRouter) EvaluateAllPublicFlags(ctx context.Context, entries []Fla
 		res, err := adapter.EvaluateAllPublicFlags(callCtx, groupEntries, tc)
 		cancel()
 		if err != nil {
-			anyFallback = true
+			reason := err.Error()
+			if fallbackReason == "" {
+				fallbackReason = reason
+			}
+			slog.WarnContext(ctx, "ofrep_upstream_fallback", "backend", string(bid), "scope", "bulk", "err", reason)
 			for _, e := range groupEntries {
 				byKey[e.Key] = failSafeResult(e)
 			}
@@ -162,7 +177,7 @@ func (r *StaticRouter) EvaluateAllPublicFlags(ctx context.Context, entries []Fla
 	for _, e := range entries {
 		out = append(out, byKey[e.Key])
 	}
-	return out, anyFallback
+	return out, fallbackReason
 }
 
 func failSafeResult(entry FlagDefinition) EvaluationResult {

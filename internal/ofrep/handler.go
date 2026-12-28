@@ -215,29 +215,34 @@ func (g *Gateway) EvaluateBulk(c *gin.Context) {
 	}
 
 	publicFlags := g.schema.PublicFlags()
-	results, fallback := g.router.EvaluateAllPublicFlags(c.Request.Context(), publicFlags, tc)
+	results, fallbackReason := g.router.EvaluateAllPublicFlags(c.Request.Context(), publicFlags, tc)
 
 	cacheStatus := "MISS"
-	if fallback {
+	if fallbackReason != "" {
 		cacheStatus = "FALLBACK"
 		c.Header("Cache-Control", "no-store")
-		g.observer.RecordFallback(c.Request.Context(), g.router.defaultBackend, "UPSTREAM_ERROR_OR_TIMEOUT")
+		g.observer.RecordFallback(c.Request.Context(), g.router.defaultBackend, fallbackReason)
 	} else {
 		c.Header("ETag", etag)
 		c.Header("Cache-Control", "private, max-age=15, must-revalidate")
 	}
 	c.Header("X-OFREP-Cache", cacheStatus)
 
-	latency := time.Since(start).Milliseconds()
+	elapsed := time.Since(start)
+	latency := elapsed.Milliseconds()
+	durationMs := float64(elapsed.Microseconds()) / 1000.0
 	tkHash := hashTargetingKey(tc.TargetingKey)
 	for _, res := range results {
 		g.observer.RecordEvaluation(c.Request.Context(), EvaluationEvent{
 			FlagKey:          res.Key,
 			Variant:          res.Variant,
 			Reason:           res.Reason,
+			Version:          extractFlagVersion(res.Metadata),
+			ErrorType:        extractErrorType(res),
 			Backend:          g.router.ResolveBackend(res.Key),
 			CacheStatus:      cacheStatus,
 			LatencyMs:        latency,
+			DurationMs:       durationMs,
 			TargetingKeyHash: tkHash,
 		})
 	}
@@ -276,29 +281,53 @@ func (g *Gateway) EvaluateSingle(c *gin.Context) {
 	}
 
 	tc := g.buildTrustedContext(c, rawClientCtx)
-	res, backendID, fallback := g.router.EvaluateFlag(c.Request.Context(), entry, tc)
+	res, backendID, fallbackReason := g.router.EvaluateFlag(c.Request.Context(), entry, tc)
 
 	cacheStatus := "MISS"
-	if fallback {
+	if fallbackReason != "" {
 		cacheStatus = "FALLBACK"
 		c.Header("Cache-Control", "no-store")
-		g.observer.RecordFallback(c.Request.Context(), backendID, "UPSTREAM_ERROR_OR_TIMEOUT")
+		g.observer.RecordFallback(c.Request.Context(), backendID, fallbackReason)
 	} else {
 		c.Header("Cache-Control", "private, max-age=15, must-revalidate")
 	}
 	c.Header("X-OFREP-Cache", cacheStatus)
 
+	elapsed := time.Since(start)
 	g.observer.RecordEvaluation(c.Request.Context(), EvaluationEvent{
 		FlagKey:          res.Key,
 		Variant:          res.Variant,
 		Reason:           res.Reason,
+		Version:          extractFlagVersion(res.Metadata),
+		ErrorType:        extractErrorType(res),
 		Backend:          backendID,
 		CacheStatus:      cacheStatus,
-		LatencyMs:        time.Since(start).Milliseconds(),
+		LatencyMs:        elapsed.Milliseconds(),
+		DurationMs:       float64(elapsed.Microseconds()) / 1000.0,
 		TargetingKeyHash: hashTargetingKey(tc.TargetingKey),
 	})
 
 	c.JSON(http.StatusOK, res)
+}
+
+func extractFlagVersion(metadata map[string]any) string {
+	if metadata == nil {
+		return ""
+	}
+	if v, ok := metadata["gfeature.flag_version"].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func extractErrorType(res EvaluationResult) string {
+	if code := strings.TrimSpace(res.ErrorCode); code != "" {
+		return code
+	}
+	if res.Reason == ReasonError {
+		return ErrorCodeGeneral
+	}
+	return ""
 }
 
 func (g *Gateway) allowRateLimit(c *gin.Context) bool {
