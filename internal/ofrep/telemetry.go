@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,6 +28,7 @@ type EvaluationEvent struct {
 	CacheStatus      string // "MISS" | "304" | "FALLBACK"
 	LatencyMs        int64
 	DurationMs       float64
+	SharedBatch      bool // No per-flag upstream time is available for a multi-key request.
 	TargetingKeyHash string
 }
 
@@ -37,7 +39,7 @@ type Observer interface {
 	RecordFallback(ctx context.Context, backend BackendID, reason string)
 }
 
-// OTelObserver emits standard OpenTelemetry metrics, child gfeature.evaluate
+// OTelObserver emits standard OpenTelemetry metrics, child feature_flag.evaluation
 // spans, parent span events (zero proprietary APM SDKs), and structured JSON
 // logs via log/slog.
 type OTelObserver struct {
@@ -120,37 +122,28 @@ func (o *OTelObserver) RecordEvaluation(ctx context.Context, evt EvaluationEvent
 		durationMs = float64(evt.LatencyMs)
 	}
 
+	if evt.CacheStatus == "304" {
+		return
+	}
 	if o.evalCounter != nil {
 		o.evalCounter.Add(ctx, 1, metric.WithAttributes(metricAttrs...))
 	}
-	if o.evalDurationHist != nil {
+	if o.evalDurationHist != nil && !evt.SharedBatch {
 		o.evalDurationHist.Record(ctx, durationMs, metric.WithAttributes(metricAttrs...))
 	}
 
-	// Emit child gfeature.evaluate span linked to the incoming HTTP/Gin span.
-	if o.tracer != nil && evt.CacheStatus != "304" {
-		outcome := "success"
-		if isError {
-			outcome = "error"
+	// Emit child feature_flag.evaluation span linked to the incoming HTTP/Gin span.
+	if o.tracer != nil {
+		end := time.Now()
+		start := end
+		if !evt.SharedBatch {
+			start = end.Add(-time.Duration(durationMs * float64(time.Millisecond)))
 		}
-		spanAttrs := []attribute.KeyValue{
-			attribute.String("feature_flag.key", evt.FlagKey),
-			attribute.String("feature_flag.result.variant", evt.Variant),
-			attribute.String("feature_flag.result.reason", evt.Reason),
-			attribute.String("feature_flag.provider.name", string(evt.Backend)),
-			attribute.String("gfeature.outcome", outcome),
-		}
-		if v := strings.TrimSpace(evt.Version); v != "" {
-			spanAttrs = append(spanAttrs, attribute.String("feature_flag.version", v))
-		}
-		if errType != "" {
-			spanAttrs = append(spanAttrs, attribute.String("error.type", errType))
-		}
-		_, childSpan := o.tracer.Start(ctx, "gfeature.evaluate", trace.WithAttributes(spanAttrs...))
+		_, childSpan := o.tracer.Start(ctx, "feature_flag.evaluation", trace.WithAttributes(metricAttrs...), trace.WithTimestamp(start))
 		if isError {
 			childSpan.SetStatus(codes.Error, errType)
 		}
-		childSpan.End()
+		childSpan.End(trace.WithTimestamp(end))
 	}
 
 	if span := trace.SpanFromContext(ctx); span.IsRecording() {
@@ -158,7 +151,6 @@ func (o *OTelObserver) RecordEvaluation(ctx context.Context, evt EvaluationEvent
 		eventAttrs = append(eventAttrs,
 			attribute.String("ofrep.cache_status", evt.CacheStatus),
 			attribute.Int64("ofrep.latency_ms", evt.LatencyMs),
-			attribute.String("ofrep.targeting_key_hash", evt.TargetingKeyHash),
 		)
 		span.AddEvent("feature_flag.evaluation", trace.WithAttributes(eventAttrs...))
 	}

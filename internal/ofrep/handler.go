@@ -215,6 +215,7 @@ func (g *Gateway) EvaluateBulk(c *gin.Context) {
 	}
 
 	publicFlags := g.schema.PublicFlags()
+	start = time.Now()
 	results, fallbackReason := g.router.EvaluateAllPublicFlags(c.Request.Context(), publicFlags, tc)
 
 	cacheStatus := "MISS"
@@ -243,6 +244,7 @@ func (g *Gateway) EvaluateBulk(c *gin.Context) {
 			CacheStatus:      cacheStatus,
 			LatencyMs:        latency,
 			DurationMs:       durationMs,
+			SharedBatch:      len(publicFlags) > 1,
 			TargetingKeyHash: tkHash,
 		})
 	}
@@ -252,7 +254,6 @@ func (g *Gateway) EvaluateBulk(c *gin.Context) {
 
 // EvaluateSingle handles POST /ofrep/v1/evaluate/flags/:key.
 func (g *Gateway) EvaluateSingle(c *gin.Context) {
-	start := time.Now()
 	g.applyCORS(c)
 
 	if !g.allowRateLimit(c) {
@@ -281,6 +282,7 @@ func (g *Gateway) EvaluateSingle(c *gin.Context) {
 	}
 
 	tc := g.buildTrustedContext(c, rawClientCtx)
+	start := time.Now()
 	res, backendID, fallbackReason := g.router.EvaluateFlag(c.Request.Context(), entry, tc)
 
 	cacheStatus := "MISS"
