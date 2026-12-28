@@ -108,7 +108,7 @@ func TestOTelObserverMetricsAndGFeatureEvaluateSpan(t *testing.T) {
 	}
 	engine := newTestRouterEngine(t, gw)
 
-	// Attach an incoming HTTP parent span so gfeature.evaluate links as child.
+	// Attach an incoming HTTP parent span so feature_flag.evaluation links as child.
 	parentCtx, parentSpan := tp.Tracer("test-http").Start(context.Background(), "POST /ofrep/v1/evaluate/flags/:key")
 	req := httptest.NewRequest(http.MethodPost, "/ofrep/v1/evaluate/flags/panel-ai-workspace-cloud-web", bytes.NewBufferString(`{"context":{}}`)).WithContext(parentCtx)
 	req.Header.Set("Content-Type", "application/json")
@@ -181,21 +181,21 @@ func TestOTelObserverMetricsAndGFeatureEvaluateSpan(t *testing.T) {
 	spans := spanExp.GetSpans()
 	foundChildSpan := false
 	for _, sp := range spans {
-		if sp.Name == "gfeature.evaluate" {
+		if sp.Name == "feature_flag.evaluation" {
 			attrs := spanAttrMap(sp.Attributes)
 			if attrs["feature_flag.key"] == "panel-ai-workspace-cloud-web" &&
 				attrs["feature_flag.result.variant"] == "treatment" &&
 				attrs["feature_flag.result.reason"] == ReasonTargetingMatch &&
 				attrs["feature_flag.provider.name"] == "guance" &&
-				attrs["gfeature.outcome"] == "success" &&
+				attrs["gfeature.outcome"] == "" && sp.EndTime.After(sp.StartTime) &&
 				attrs["feature_flag.version"] == "R4" &&
-				sp.Parent.TraceID() == parentSpan.SpanContext().TraceID() {
+				sp.Parent.SpanID() == parentSpan.SpanContext().SpanID() {
 				foundChildSpan = true
 			}
 		}
 	}
 	if !foundChildSpan {
-		t.Fatalf("expected child gfeature.evaluate span with attributes linked to parent trace; spans=%+v", spans)
+		t.Fatalf("expected child feature_flag.evaluation span with attributes linked to parent trace; spans=%+v", spans)
 	}
 }
 
@@ -266,14 +266,44 @@ func TestOTelObserverErrorRecordsFallbackCounterAndErrorSpan(t *testing.T) {
 
 	foundErrSpan := false
 	for _, sp := range spanExp.GetSpans() {
-		if sp.Name == "gfeature.evaluate" {
+		if sp.Name == "feature_flag.evaluation" {
 			attrs := spanAttrMap(sp.Attributes)
-			if attrs["gfeature.outcome"] == "error" && attrs["error.type"] == ErrorCodeGeneral {
+			if attrs["gfeature.outcome"] == "" && attrs["feature_flag.result.reason"] == ReasonError && attrs["error.type"] == ErrorCodeGeneral {
 				foundErrSpan = true
 			}
 		}
 	}
 	if !foundErrSpan {
-		t.Fatalf("expected error gfeature.evaluate span with error.type=%s", ErrorCodeGeneral)
+		t.Fatalf("expected error feature_flag.evaluation span with error.type=%s", ErrorCodeGeneral)
+	}
+}
+
+func TestNoSyntheticLatencyOrCachedEvaluation(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer mp.Shutdown(context.Background())
+	obs := NewOTelObserverWithProviders(nil, nil, mp)
+	ctx := context.Background()
+	obs.RecordEvaluation(ctx, EvaluationEvent{CacheStatus: "304", FlagKey: "cached"})
+	obs.RecordEvaluation(ctx, EvaluationEvent{CacheStatus: "MISS", FlagKey: "bulk", SharedBatch: true, DurationMs: 10})
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	for _, scope := range rm.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if m.Name == "ofrep_evaluation_duration_ms" {
+				t.Fatal("shared duration was attributed to one flag")
+			}
+			if m.Name == "ofrep_evaluations_total" {
+				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					count += dp.Value
+				}
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d evaluations, want one", count)
 	}
 }
