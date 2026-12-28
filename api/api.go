@@ -916,6 +916,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	}
 
 	h.registerCoreV1Routes(r)
+	h.registerOFREPRoutes(r)
 
 	h.startEmailWorker()
 }

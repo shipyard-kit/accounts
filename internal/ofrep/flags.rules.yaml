@@ -1,0 +1,57 @@
+# Deterministic SelfHostedAdapter rule definitions paired with flags.schema.yaml.
+# Bucketing formula:
+#   bucket = (uint32_be(SHA256(flagKey + ":" + targetingKey)[0..4]) % 10000) / 100.0
+# Evaluation order:
+#   1. enabled == false -> DISABLED (schema defaultValue)
+#   2. Ordered rules (condition match; if bucket < rolloutPercent win, else fall through)
+#   3. defaultVariant -> DEFAULT
+schemaVersion: 1
+revision: "2026.12.28-r1"
+
+rules:
+  panel-ai-workspace-cloud-web:
+    enabled: true
+    defaultVariant: off
+    rules:
+      - name: internal-admin-operator
+        conditions:
+          - attribute: role
+            operator: in
+            values:
+              - admin
+              - operator
+        variant: on
+        rolloutPercent: 100
+      - name: progressive-rollout-10pct
+        conditions: []
+        variant: on
+        rolloutPercent: 10
+
+  xworkmate-web-canary-cohort:
+    enabled: true
+    defaultVariant: stable
+    rules:
+      - name: internal-admin-operator-canary
+        conditions:
+          - attribute: role
+            operator: in
+            values:
+              - admin
+              - operator
+        variant: canary
+        rolloutPercent: 100
+
+  ui.mobile-compact-composer:
+    enabled: true
+    defaultVariant: control
+    rules: []
+
+  ops.litellm-live-model-discovery:
+    enabled: true
+    defaultVariant: enabled
+    rules: []
+
+  ops.feature-flags-kill-switch:
+    enabled: true
+    defaultVariant: off
+    rules: []

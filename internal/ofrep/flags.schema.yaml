@@ -1,0 +1,80 @@
+# Canonical OpenFeature (OFREP v1) Feature Flag Schema — Single Source of Truth.
+# Shared by Core origin gateways (shipyard-kit/portal Node.js BFF and
+# shipyard-kit/accounts Go service) and optional thin edge acceleration
+# (shipyard-kit/frontend-router Cloudflare Worker).
+# Zero secrets, zero runtime IP addresses, YAML-only.
+schemaVersion: 1
+revision: "2026.12.28-r1"
+
+routing:
+  defaultBackend: selfhosted # selfhosted | cloudflare | guance
+  upstreamTimeoutMs: 450
+  prefixOverrides:
+    "ui.": cloudflare
+    "exp.": guance
+    "ops.": selfhosted
+
+# Non-sensitive client context keys accepted from untrusted callers.
+# All identity attributes (userId, tenantId, role, plan, isInternal) are
+# forcibly overwritten from verified server-side session/JWT identity.
+clientContextAllowlist:
+  - appVersion
+  - platform
+  - locale
+  - deviceTier
+
+flags:
+  - key: panel-ai-workspace-cloud-web
+    type: boolean
+    defaultValue: false
+    exposure: public
+    owner: team-ai-workspace
+    expiresAt: "2027-03-31T00:00:00Z"
+    description: "Controls whether /panel embeds Cloud Web AI Workspace."
+    variants:
+      off: false
+      on: true
+
+  - key: xworkmate-web-canary-cohort
+    type: string
+    defaultValue: stable
+    exposure: public
+    owner: team-platform-sre
+    expiresAt: "2027-03-31T00:00:00Z"
+    description: "Selects stable (:3000) or canary (:3001) Web lane."
+    variants:
+      stable: stable
+      canary: canary
+
+  - key: ui.mobile-compact-composer
+    type: boolean
+    defaultValue: false
+    exposure: public
+    owner: team-client-flutter
+    expiresAt: "2027-02-28T00:00:00Z"
+    description: "Flutter mobile compact composer experiment (routes to cloudflare prefix override)."
+    variants:
+      control: false
+      treatment: true
+
+  - key: ops.litellm-live-model-discovery
+    type: boolean
+    defaultValue: true
+    exposure: internal
+    owner: team-ai-gateway
+    expiresAt: "2027-06-30T00:00:00Z"
+    description: "Internal-only: enables live upstream /models discovery in litellm-rs."
+    variants:
+      disabled: false
+      enabled: true
+
+  - key: ops.feature-flags-kill-switch
+    type: boolean
+    defaultValue: false
+    exposure: internal
+    owner: team-platform-sre
+    expiresAt: "2027-12-31T00:00:00Z"
+    description: "Internal-only emergency kill switch forcing safe defaultValue responses."
+    variants:
+      off: false
+      on: true
