@@ -2,12 +2,28 @@ package ofrep
 
 import (
 	"context"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // DefaultUpstreamTimeout is the hard fail-safe ceiling for backend evaluation calls.
 const DefaultUpstreamTimeout = 450 * time.Millisecond
+
+// ResolveUpstreamTimeoutFromEnv parses FLAG_UPSTREAM_TIMEOUT_MS in milliseconds.
+// Returns 0 when unset or invalid so NewStaticRouter falls back to schema/default timeout.
+func ResolveUpstreamTimeoutFromEnv() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("FLAG_UPSTREAM_TIMEOUT_MS"))
+	if raw == "" {
+		return 0
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
 
 // StaticRouter deterministically routes each flag evaluation to exactly one
 // configured backend with NO implicit multi-backend cascade. Failures or
