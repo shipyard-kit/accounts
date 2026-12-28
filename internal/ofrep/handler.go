@@ -85,6 +85,7 @@ func NewGateway(cfg GatewayConfig) (*Gateway, error) {
 			Schema:             cfg.Schema,
 			DefaultBackend:     BackendID(strings.ToLower(strings.TrimSpace(os.Getenv("FLAG_BACKEND")))),
 			UsePrefixOverrides: strings.EqualFold(strings.TrimSpace(os.Getenv("OFREP_USE_PREFIX_OVERRIDES")), "true"),
+			Timeout:            ResolveUpstreamTimeoutFromEnv(),
 			Adapters: map[BackendID]FlagBackendAdapter{
 				BackendSelfHosted: NewSelfHostedAdapter(cfg.Rules, os.Getenv("FLAGD_OFREP_URL"), nil),
 				BackendGuance: NewGuanceAdapter(GuanceConfig{

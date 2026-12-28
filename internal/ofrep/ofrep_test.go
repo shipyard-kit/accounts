@@ -493,3 +493,36 @@ func TestGuanceAdapterWireProtocolAndZeroTokenLeak(t *testing.T) {
 		t.Fatalf("error leaked Guance token: %v", err)
 	}
 }
+
+func TestResolveUpstreamTimeoutFromEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want time.Duration
+	}{
+		{name: "unset falls back to schema default", env: "", want: 450 * time.Millisecond},
+		{name: "valid override 800ms", env: "800", want: 800 * time.Millisecond},
+		{name: "trimmed override 1200ms", env: " 1200 ", want: 1200 * time.Millisecond},
+		{name: "zero falls back to schema default", env: "0", want: 450 * time.Millisecond},
+		{name: "negative falls back to schema default", env: "-200", want: 450 * time.Millisecond},
+		{name: "invalid string falls back to schema default", env: "abc", want: 450 * time.Millisecond},
+	}
+
+	schema, rules, err := LoadEmbeddedSchema()
+	if err != nil {
+		t.Fatalf("LoadEmbeddedSchema: %v", err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FLAG_UPSTREAM_TIMEOUT_MS", tc.env)
+			gw, err := NewGateway(GatewayConfig{Schema: schema, Rules: rules})
+			if err != nil {
+				t.Fatalf("NewGateway: %v", err)
+			}
+			if gw.router.timeout != tc.want {
+				t.Fatalf("router.timeout = %v, want %v (env=%q)", gw.router.timeout, tc.want, tc.env)
+			}
+		})
+	}
+}
