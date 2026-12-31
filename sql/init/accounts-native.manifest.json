@@ -6,7 +6,7 @@
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
-      "sha256": "710b38713a259008173ac5589270cbbbb5678b896803b66b2c2ab96d290edd03"
+      "sha256": "fa51b46246834cb7b57a400986db0ec126f6867cb8ea7ce278199fea15fe244a"
     },
     {
       "path": "internal/model/admin_setting.go",
