@@ -383,3 +383,40 @@ func TestReferralCampaignWindowBoundaries(t *testing.T) {
 		t.Fatal("campaign end instant must be exclusive")
 	}
 }
+
+func TestReferralInternalRegistration(t *testing.T) {
+	t.Setenv("XCONNECT_REFERRAL_ACCESS", "internal")
+	t.Setenv("XCONNECT_REFERRAL_ALLOWED_EMAILS", "owner@example.test, invited@example.test")
+	h := newReferralContractHarness(t)
+	owner, token := h.user(t, "internal-owner", "owner", "owner@example.test", "user")
+	overview := referralContractRequest(t, h.router, http.MethodGet, "/api/auth/referrals", token, nil)
+	var response struct {
+		Code string
+	}
+	if err := json.Unmarshal(overview.Body.Bytes(), &response); err != nil || overview.Code != http.StatusOK || response.Code == "" {
+		t.Fatalf("internal overview: %d %s", overview.Code, overview.Body.String())
+	}
+	if !strings.Contains(overview.Body.String(), `"cashByCurrency":[]`) {
+		t.Fatal("empty reward summary should contain a currency array")
+	}
+	for _, email := range []string{"invited@example.test", "external@example.test"} {
+		body, err := json.Marshal(map[string]string{
+			"name": email, "email": email, "password": referralContractPassword, "referralCode": response.Code,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := referralContractRequest(t, h.router, http.MethodPost, "/api/auth/register", "", body)
+		if rec.Code >= 300 {
+			t.Fatalf("registration: %d %s", rec.Code, rec.Body.String())
+		}
+		user, err := h.store.GetUserByEmail(context.Background(), email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		referrer, _ := h.store.GetReferralReferrer(context.Background(), user.ID)
+		if (referrer == owner.ID) != (email == "invited@example.test") {
+			t.Fatalf("unexpected registration attribution for %s", email)
+		}
+	}
+}

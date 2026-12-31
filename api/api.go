@@ -1090,7 +1090,7 @@ func (h *handler) register(c *gin.Context) {
 		}
 	}
 
-	referralCode, ok := h.registrationReferral(c, req.ReferralCode)
+	referralCode, ok := h.registrationReferral(c, req.ReferralCode, email)
 	if !ok {
 		return
 	}
@@ -3736,16 +3736,27 @@ func (h *handler) disableMFA(c *gin.Context) {
 	})
 }
 
-func (h *handler) registrationReferral(c *gin.Context, raw string) (string, bool) {
+func (h *handler) registrationReferral(c *gin.Context, raw, email string) (string, bool) {
 	referralCode := strings.ToUpper(strings.TrimSpace(raw))
 	if referralCode != "" {
+		access := currentReferralAccess()
+		if !access.permits(email) {
+			return "", true
+		}
 		if !validReferralCodeFormat(referralCode) {
 			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
 			return "", false
 		}
-		if _, err := h.store.GetReferralCode(c.Request.Context(), referralCode); err != nil {
+		code, err := h.store.GetReferralCode(c.Request.Context(), referralCode)
+		if err != nil {
 			respondError(c, http.StatusBadRequest, "invalid_referral_code", "referral code is invalid")
 			return "", false
+		}
+		if access.internal {
+			referrer, err := h.store.GetUserByID(c.Request.Context(), code.UserUUID)
+			if err != nil || referrer == nil || !access.permits(referrer.Email) {
+				return "", true
+			}
 		}
 		campaign, campaignErr := h.referralCampaignAt(c.Request.Context(), time.Now().UTC())
 		if campaignErr != nil {
