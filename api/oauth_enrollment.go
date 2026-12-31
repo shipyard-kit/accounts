@@ -1098,7 +1098,7 @@ func (h *handler) confirmOAuthEmail(c *gin.Context, req tokenExchangeRequest, ke
 		}
 		return
 	}
-	referral, ok := h.registrationReferral(c, pending.Intent.Referral)
+	referral, ok := h.registrationReferral(c, pending.Intent.Referral, pending.Email)
 	if !ok {
 		return
 	}

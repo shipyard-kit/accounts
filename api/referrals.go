@@ -27,10 +27,16 @@ func (h *handler) getReferralOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	code, err := h.ensureReferralCode(c, user.ID)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "referral_code_unavailable", "failed to load referral code")
-		return
+	inviteCode, inviteURL := "", ""
+	access := currentReferralAccess()
+	if access.permits(user.Email) {
+		code, err := h.ensureReferralCode(c, user.ID)
+		if err != nil {
+			respondError(c, http.StatusInternalServerError, "referral_code_unavailable", "failed to load referral code")
+			return
+		}
+		inviteCode = code.Code
+		inviteURL = "https://xworktech.com/referral?code=" + inviteCode
 	}
 	now := time.Now().UTC()
 	campaign, err := h.referralCampaignAt(c.Request.Context(), now)
@@ -66,6 +72,9 @@ func (h *handler) getReferralOverview(c *gin.Context) {
 		}
 		referrals = append(referrals, gin.H{"id": reward.ReferralID, "rewardId": reward.ID, "createdAt": reward.ReferralCreatedAt, "paidAt": reward.PaidAt, "invitee": maskReferralEmail(reward.InviteeEmail), "planType": map[bool]string{true: "year", false: "month"}[isXConnectAnnualPlanID(reward.PlanID)], "paidMinor": reward.PaidMinor, "currency": strings.TrimSpace(reward.Currency), "rewardMinor": reward.RewardMinor, "status": status, "eligibleAt": reward.EligibleAt})
 	}
+	if summary.CashByCurrency == nil {
+		summary.CashByCurrency = []store.ReferralCurrencySummary{}
+	}
 	rows := summary.CashByCurrency
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Currency < rows[j].Currency })
 	extRows := make([]gin.H, 0, len(extensions))
@@ -94,7 +103,7 @@ func (h *handler) getReferralOverview(c *gin.Context) {
 	if extensionsMore {
 		extRows = extRows[:100]
 	}
-	c.JSON(http.StatusOK, gin.H{"code": code.Code, "inviteUrl": "https://xworktech.com/referral?code=" + code.Code, "campaign": gin.H{"startsAt": campaign.StartsAt, "endsAt": campaign.EndsAt, "enabled": campaign.Enabled, "active": campaign.Active(now), "revision": campaign.Revision, "cashbackBps": 1000, "annualBonusDays": 30}, "stats": summary, "referrals": referrals, "settlements": settlementRows, "extensions": extRows, "historyHasMore": gin.H{"referrals": referralsMore, "settlements": settlementsMore, "extensions": extensionsMore}})
+	c.JSON(http.StatusOK, gin.H{"code": inviteCode, "inviteUrl": inviteURL, "campaign": gin.H{"startsAt": campaign.StartsAt, "endsAt": campaign.EndsAt, "enabled": campaign.Enabled, "active": campaign.Active(now), "revision": campaign.Revision, "cashbackBps": 1000, "annualBonusDays": 30}, "stats": summary, "referrals": referrals, "settlements": settlementRows, "extensions": extRows, "historyHasMore": gin.H{"referrals": referralsMore, "settlements": settlementsMore, "extensions": extensionsMore}})
 }
 
 func (h *handler) ensureReferralCode(c *gin.Context, userUUID string) (*store.ReferralCode, error) {

@@ -116,7 +116,7 @@ func (h *handler) publicReferralCampaign(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"campaign": gin.H{
-		"revision": campaign.Revision, "enabled": campaign.Enabled, "active": campaign.Active(now),
+		"revision": campaign.Revision, "enabled": campaign.Enabled, "active": campaign.Active(now), "internalOnly": currentReferralAccess().internal,
 		"startsAt": campaign.StartsAt, "endsAt": campaign.EndsAt, "cashbackBps": 1000, "annualBonusDays": 30,
 	}})
 }
