@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"account/internal/dbruntime"
 )
 
 func TestLoadSupabaseConnectURIOverridesFileDSN(t *testing.T) {
@@ -232,5 +234,85 @@ func TestAccountProdYAMLDisallowsRetiredAndLoopbackOrigins(t *testing.T) {
 		if !found {
 			t.Errorf("account-prod.yaml allowedOrigins missing required production origin %q", origin)
 		}
+	}
+}
+
+func TestLoadAccountsSchemaManagedEnvFlag(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "account.yaml")
+	if err := os.WriteFile(configPath, []byte("store:\n  driver: postgres\n  dsn: postgres://runtime.example/account\n"), 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		val     string
+		want    bool
+		wantErr bool
+	}{
+		{name: "unset defaults false", val: "", want: false},
+		{name: "explicit false", val: "false", want: false},
+		{name: "explicit zero", val: "0", want: false},
+		{name: "explicit true", val: "true", want: true},
+		{name: "uppercase true with spaces", val: " TRUE ", want: true},
+		{name: "numeric one", val: "1", want: true},
+		{name: "invalid value fails closed", val: "definitely", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATABASE_RUNTIME_ROLE", "")
+			t.Setenv("DATABASE_BACKGROUND_WRITERS", "")
+			t.Setenv("DATABASE_IDENTITY_SHA256", "")
+			t.Setenv("ACCOUNTS_SCHEMA_MANAGED", tc.val)
+
+			cfg, err := Load(configPath)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for ACCOUNTS_SCHEMA_MANAGED=%q", tc.val)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.Store.SchemaManaged != tc.want {
+				t.Fatalf("Store.SchemaManaged = %v, want %v", cfg.Store.SchemaManaged, tc.want)
+			}
+			if cfg.DatabaseRuntime.Managed() {
+				t.Fatal("ACCOUNTS_SCHEMA_MANAGED must not activate managed database handover mode")
+			}
+			if !cfg.DatabaseRuntime.MayRunBackgroundWriters() {
+				t.Fatal("ACCOUNTS_SCHEMA_MANAGED must preserve normal background writers")
+			}
+		})
+	}
+}
+
+func TestLoadManagedRuntimeKeepsSchemaManagedTrueWhenEnvFalse(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "runtime.yaml")
+	if err := os.WriteFile(configPath, []byte("store:\n  driver: postgres\n"), 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
+
+	dsn := "postgres://fixture:synthetic@localhost:5432/account?sslmode=disable"
+	identity, err := dbruntime.ConnectionIdentity(dsn)
+	if err != nil {
+		t.Fatalf("ConnectionIdentity: %v", err)
+	}
+	t.Setenv("DATABASE_RUNTIME_ROLE", "primary")
+	t.Setenv("DATABASE_BACKGROUND_WRITERS", "false")
+	t.Setenv("DATABASE_URL", dsn)
+	t.Setenv("DATABASE_IDENTITY_SHA256", identity)
+	t.Setenv("SUPABASE_CONNECT_URI", "")
+	t.Setenv("SUPABASE_CONNECT_URL", "")
+	t.Setenv("ACCOUNTS_SCHEMA_MANAGED", "false")
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if !cfg.Store.SchemaManaged {
+		t.Fatal("managed runtime must keep Store.SchemaManaged=true even if ACCOUNTS_SCHEMA_MANAGED=false")
+	}
+	if !cfg.DatabaseRuntime.Managed() {
+		t.Fatal("expected managed runtime to remain active")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"account/config"
+	"account/internal/dbruntime"
 	"account/internal/store"
 )
 
@@ -542,5 +543,79 @@ func TestLegacyAgentServerEnvFlagCompatibility(t *testing.T) {
 				t.Fatalf("envBoolDefault(%q, true) with value=%q = %v, want %v", key, tc.value, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestShouldRunStartupDDL(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+		want bool
+	}{
+		{
+			name: "nil config skips startup ddl",
+			cfg:  nil,
+			want: false,
+		},
+		{
+			name: "default unmanaged config runs startup ddl",
+			cfg:  &config.Config{},
+			want: true,
+		},
+		{
+			name: "schema managed opt-in skips startup ddl without managed handover",
+			cfg: &config.Config{
+				Store: config.Store{SchemaManaged: true},
+			},
+			want: false,
+		},
+		{
+			name: "managed database runtime skips startup ddl",
+			cfg: &config.Config{
+				DatabaseRuntime: dbruntime.Config{Role: dbruntime.Primary},
+				Store:           config.Store{SchemaManaged: true},
+			},
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldRunStartupDDL(tc.cfg); got != tc.want {
+				t.Fatalf("shouldRunStartupDDL() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenAdminSettingsDBSkipsAutoMigrateWhenSchemaManaged(t *testing.T) {
+	managedDB, managedCleanup, err := openAdminSettingsDB(config.Store{
+		Driver:        "memory",
+		SchemaManaged: true,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
+	if err != nil {
+		t.Fatalf("openAdminSettingsDB(SchemaManaged=true): %v", err)
+	}
+	defer managedCleanup(context.Background())
+
+	if managedDB.Migrator().HasTable("admin_settings") {
+		t.Fatal("admin_settings table was created even though Store.SchemaManaged=true")
+	}
+
+	unmanagedDB, unmanagedCleanup, err := openAdminSettingsDB(config.Store{
+		Driver:        "memory",
+		SchemaManaged: false,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
+	if err != nil {
+		t.Fatalf("openAdminSettingsDB(SchemaManaged=false): %v", err)
+	}
+	defer unmanagedCleanup(context.Background())
+
+	if !unmanagedDB.Migrator().HasTable("admin_settings") {
+		t.Fatal("admin_settings table was not created when Store.SchemaManaged=false")
 	}
 }

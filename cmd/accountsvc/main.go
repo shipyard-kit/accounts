@@ -1140,13 +1140,15 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	service.SetDB(gormDB)
 	logger.Info("legacy overlay control-plane routes removed; served by xconnect-controller")
 
-
 	if !cfg.DatabaseRuntime.Managed() {
 		// The root-account check below reads public.users. Bootstrap the core
-		// account/RBAC schema first so a new environment can start without a
-		// separately pre-applied schema migration.
-		if err := applyRBACSchema(ctx, gormDB, cfg.Store.Driver); err != nil {
-			return fmt.Errorf("apply rbac schema: %w", err)
+		// account/RBAC schema first unless schema management is external.
+		if shouldRunStartupDDL(cfg) {
+			if err := applyRBACSchema(ctx, gormDB, cfg.Store.Driver); err != nil {
+				return fmt.Errorf("apply rbac schema: %w", err)
+			}
+		} else {
+			logger.Info("skipping startup rbac schema ddl; schema management is external")
 		}
 
 		if err := ensureRootUser(ctx, st, logger); err != nil {
@@ -1293,8 +1295,12 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 	}
 
 	if !cfg.DatabaseRuntime.Managed() {
-		if err := applyBillingSchema(ctx, gormDB, cfg.Store.Driver); err != nil {
-			return fmt.Errorf("apply billing schema: %w", err)
+		if shouldRunStartupDDL(cfg) {
+			if err := applyBillingSchema(ctx, gormDB, cfg.Store.Driver); err != nil {
+				return fmt.Errorf("apply billing schema: %w", err)
+			}
+		} else {
+			logger.Info("skipping startup billing schema ddl; schema management is external")
 		}
 	}
 
@@ -1310,8 +1316,12 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 			return fmt.Errorf("open task session database: %w", err)
 		}
 		if !cfg.DatabaseRuntime.Managed() {
-			if err := tasksession.ApplyPostgresSchema(ctx, sqlDB); err != nil {
-				return fmt.Errorf("apply task session schema: %w", err)
+			if shouldRunStartupDDL(cfg) {
+				if err := tasksession.ApplyPostgresSchema(ctx, sqlDB); err != nil {
+					return fmt.Errorf("apply task session schema: %w", err)
+				}
+			} else {
+				logger.Info("skipping startup task session schema ddl; schema management is external")
 			}
 		}
 
@@ -1327,15 +1337,18 @@ func runServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) err
 			logger.Warn("failed to seed default billing plans", "err", err)
 		}
 
-		if enabled, err := st.EnsureBillingEventQueue(ctx); err != nil {
-			logger.Warn("failed to prepare billing event queue", "err", err)
-		} else if enabled {
-			logger.Info("billing event queue ready", "queue", store.BillingEventQueueName)
+		if shouldRunStartupDDL(cfg) {
+			if enabled, err := st.EnsureBillingEventQueue(ctx); err != nil {
+				logger.Warn("failed to prepare billing event queue", "err", err)
+			} else if enabled {
+				logger.Info("billing event queue ready", "queue", store.BillingEventQueueName)
+			} else {
+				logger.Warn("pgmq extension unavailable; billing event publishing disabled",
+					"hint", "run CREATE EXTENSION pgmq as superuser (image ships pgmq v1.8.0)")
+			}
 		} else {
-			logger.Warn("pgmq extension unavailable; billing event publishing disabled",
-				"hint", "run CREATE EXTENSION pgmq as superuser (image ships pgmq v1.8.0)")
+			logger.Info("skipping billing event queue ddl; schema management is external", "queue", store.BillingEventQueueName)
 		}
-
 	}
 
 	gormSource, err := xrayconfig.NewGormClientSource(gormDB)
@@ -1884,6 +1897,13 @@ func runAgent(ctx context.Context, cfg *config.Config, logger *slog.Logger) erro
 	return agentmode.Run(ctx, options)
 }
 
+func shouldRunStartupDDL(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	return !cfg.DatabaseRuntime.Managed() && !cfg.Store.SchemaManaged
+}
+
 func envBoolDefault(key string, fallback bool) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
 	case "1", "true", "yes", "on":
@@ -2065,6 +2085,8 @@ func openAdminSettingsDB(cfg config.Store) (*gorm.DB, func(context.Context) erro
 			_ = sqlDB.Close()
 			return nil, nil, err
 		}
+	} else {
+		slog.Info("skipping admin settings automigrate; schema management is external")
 	}
 
 	cleanup := func(context.Context) error {

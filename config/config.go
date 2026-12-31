@@ -242,11 +242,17 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	schemaManaged, err := parseOptionalBoolEnv("ACCOUNTS_SCHEMA_MANAGED")
+	if err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if !runtime.Managed() {
-				return &Config{}, nil
+				cfg := &Config{}
+				cfg.Store.SchemaManaged = schemaManaged
+				return cfg, nil
 			}
 			b = nil
 		} else {
@@ -259,7 +265,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.DatabaseRuntime = runtime
-	cfg.Store.SchemaManaged = runtime.Managed()
+	cfg.Store.SchemaManaged = runtime.Managed() || schemaManaged
 
 	// Supabase connection settings are injected by the deployment runtime and
 	// take precedence over the file DSN. URI is the canonical Supabase name;
@@ -339,4 +345,19 @@ func applyStorePoolOverrides(st *Store) error {
 		st.ConnMaxLifetime = DefaultDBConnMaxLifetime
 	}
 	return nil
+}
+
+func parseOptionalBoolEnv(key string) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return false, nil
+	}
+	switch strings.ToLower(raw) {
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be a boolean, got %q", key, raw)
+	}
 }
