@@ -40,6 +40,7 @@ BEGIN
       AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
       AND NOT rolbypassrls;
   IF runtime_oid IS NULL OR auditor_oid IS NULL OR runtime_oid = auditor_oid
+     OR runtime_role = current_user OR auditor_role = current_user
      OR NOT has_schema_privilege(runtime_oid, 'public', 'USAGE')
      OR NOT has_database_privilege(runtime_oid, current_database(), 'CONNECT')
      OR EXISTS (
@@ -52,7 +53,8 @@ BEGIN
      OR EXISTS (
        SELECT 1 FROM pg_namespace n
        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
-         AND has_schema_privilege(auditor_oid, n.oid, 'CREATE')
+         AND (has_schema_privilege(auditor_oid, n.oid, 'CREATE')
+              OR has_schema_privilege(runtime_oid, n.oid, 'CREATE'))
      )
      OR EXISTS (
        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
