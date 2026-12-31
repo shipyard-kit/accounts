@@ -384,10 +384,26 @@ func TestReferralCampaignWindowBoundaries(t *testing.T) {
 	}
 }
 
+func seedActiveReferralCampaign(t *testing.T, st store.Store) {
+	t.Helper()
+	now := time.Now().UTC()
+	start := now.Add(-60 * 24 * time.Hour)
+	end := now.Add(60 * 24 * time.Hour)
+	if _, err := st.(store.ReferralCampaignStore).ConfigureReferralCampaign(context.Background(), &store.ReferralCampaign{
+		Enabled:  true,
+		StartsAt: &start,
+		EndsAt:   &end,
+		Reason:   "test active campaign window",
+	}); err != nil {
+		t.Fatalf("configure active referral campaign: %v", err)
+	}
+}
+
 func TestReferralInternalRegistration(t *testing.T) {
 	t.Setenv("XCONNECT_REFERRAL_ACCESS", "internal")
 	t.Setenv("XCONNECT_REFERRAL_ALLOWED_EMAILS", "owner@example.test, invited@example.test")
 	h := newReferralContractHarness(t)
+	seedActiveReferralCampaign(t, h.store)
 	owner, token := h.user(t, "internal-owner", "owner", "owner@example.test", "user")
 	overview := referralContractRequest(t, h.router, http.MethodGet, "/api/auth/referrals", token, nil)
 	var response struct {

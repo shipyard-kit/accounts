@@ -168,6 +168,8 @@ func TestEnsureReferrerPaidPeriodFailsClosedWithoutHistoricalCoverage(t *testing
 func TestInvoicePaidKeepsCoreQuotaOnReferralHistoryFailureAndRetryIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
+	seedActiveReferralCampaign(t, st)
+	time.Sleep(1100 * time.Millisecond)
 	referrer := seedActiveUser(t, st, "Retry Referrer", "retry-referrer@example.test", "retry-referrer")
 	invitee := seedActiveUser(t, st, "Retry Invitee", "retry-invitee@example.test", "retry-invitee")
 	if _, err := st.EnsureReferralCode(ctx, referrer.ID, "RETRY1234"); err != nil {
@@ -189,7 +191,7 @@ func TestInvoicePaidKeepsCoreQuotaOnReferralHistoryFailureAndRetryIsIdempotent(t
 	}); err != nil {
 		t.Fatalf("seed yearly plan: %v", err)
 	}
-	paidAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	paidAt := time.Now().UTC().Truncate(time.Second)
 	periodStart, periodEnd := paidAt.Add(-time.Hour), paidAt.AddDate(1, 0, 0)
 	quotaStart, _ := naturalMonthPeriod(time.Now().UTC())
 	oldStart, oldEnd := quotaStart.AddDate(0, -1, 0), quotaStart
@@ -315,6 +317,8 @@ func TestEnsureReferrerPaidPeriodRejectsProviderRefundAndDisputeHistory(t *testi
 func TestMonthlyReferralDoesNotQueryReferrerPaymentHistory(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
+	seedActiveReferralCampaign(t, st)
+	time.Sleep(1100 * time.Millisecond)
 	referrer := seedActiveUser(t, st, "Monthly Referrer", "monthly-referrer@example.test", "monthly-referrer")
 	invitee := seedActiveUser(t, st, "Monthly Invitee", "monthly-invitee@example.test", "monthly-invitee")
 	if _, err := st.EnsureReferralCode(ctx, referrer.ID, "MONTHLY1234"); err != nil {
@@ -326,7 +330,7 @@ func TestMonthlyReferralDoesNotQueryReferrerPaymentHistory(t *testing.T) {
 	if err := st.UpsertBillingPlan(ctx, &store.BillingPlan{PlanID: "PRO-MONTHLY", StripePriceID: "price-monthly-referral", Kind: "subscription", PriceUnit: "month", Active: true}); err != nil {
 		t.Fatalf("seed monthly plan: %v", err)
 	}
-	paidAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	paidAt := time.Now().UTC().Truncate(time.Second)
 	periodStart, periodEnd := paidAt.Add(-time.Hour), paidAt.AddDate(0, 1, 0)
 	if err := st.UpsertSubscription(ctx, &store.Subscription{UserID: invitee.ID, Provider: "stripe", Kind: "subscription", PlanID: "PRO-MONTHLY", ExternalID: "sub-monthly-invitee", Meta: map[string]any{"product_slug": "xconnect"}}); err != nil {
 		t.Fatalf("seed invitee subscription: %v", err)
