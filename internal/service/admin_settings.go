@@ -35,6 +35,7 @@ func SetDB(d *gorm.DB) {
 	defer dbMu.Unlock()
 	db = d
 	cache.invalidate()
+	adsProviderCache.invalidate()
 }
 
 // GetAdminSettings returns the persisted permission matrix and its current version.

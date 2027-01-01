@@ -445,6 +445,21 @@ CREATE TABLE public.admin_settings (
 
 
 --
+-- Name: ads_provider_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ads_provider_settings (
+    id text NOT NULL,
+    config_json text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    updated_by text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ads_provider_settings_version_check CHECK ((version >= 1))
+);
+
+
+--
 -- Name: agents; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2042,6 +2057,14 @@ ALTER TABLE ONLY public.admin_settings
 
 ALTER TABLE ONLY public.admin_settings
     ADD CONSTRAINT admin_settings_pkey PRIMARY KEY (uuid);
+
+
+--
+-- Name: ads_provider_settings ads_provider_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ads_provider_settings
+    ADD CONSTRAINT ads_provider_settings_pkey PRIMARY KEY (id);
 
 
 --

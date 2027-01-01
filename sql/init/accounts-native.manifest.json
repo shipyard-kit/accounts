@@ -1,16 +1,20 @@
 {
   "format": 1,
-  "migration_version": 2026122501,
-  "schema_sha256": "a2ec848e6d7f2f5b6d86350642230a291152ad483be124baeaf4413d33fc6f4b",
-  "business_table_count": 84,
+  "migration_version": 2027010101,
+  "schema_sha256": "f5327bc75ea1983ea21b23224f6d4a46e0785e76c1d3bb1c7352f5a7961b1a9e",
+  "business_table_count": 85,
   "source_files": [
     {
       "path": "cmd/accountsvc/main.go",
-      "sha256": "fa51b46246834cb7b57a400986db0ec126f6867cb8ea7ce278199fea15fe244a"
+      "sha256": "37b4fe86ddc94473ef5318b0cbb82d4f78641b94cae9f640581d4a83cfb08121"
     },
     {
       "path": "internal/model/admin_setting.go",
       "sha256": "03c367e2f17733d6a34a2f4e4f6a439e4de1ce639c4ca3814b68ff3050ae3aac"
+    },
+    {
+      "path": "internal/model/ads_provider_setting.go",
+      "sha256": "4eb03e5460d4efa9551f475837f9c8304fd39a5da01e4fff5c9f6023b993d78d"
     },
     {
       "path": "internal/model/email_campaigns.go",
@@ -42,7 +46,7 @@
     },
     {
       "path": "scripts/native-schema-render/main.go",
-      "sha256": "27b6521cb3be05b117945a65a6007c34628fc6d8702319ffdb1fd6839a5725e1"
+      "sha256": "fe0eae36dd34183af86fdd569312228069b2afee065809c027cba4b738356f6c"
     },
     {
       "path": "scripts/qualify-native-schema.mjs",
@@ -209,6 +213,10 @@
       "sha256": "8f670a56dab98b0eb66e88a610508776e876368ce2ff26ed17cf514d148c1e58"
     },
     {
+      "path": "sql/migrations/2027010101_ads_provider_settings.up.sql",
+      "sha256": "2ecf94b2cfce7316dd221d13d4d850de764fdda09a2d38247f71c5aa6d3dde23"
+    },
+    {
       "path": "sql/schema.sql",
       "sha256": "b7cf8aa23d8fb12fe003873b9a9fd458226c57ce332d0818d4a73a04813e11b1"
     }
@@ -219,6 +227,7 @@
     "account_policy_snapshots",
     "account_quota_states",
     "admin_settings",
+    "ads_provider_settings",
     "agents",
     "audit_logs",
     "billing_ledger",

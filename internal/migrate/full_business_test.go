@@ -19,7 +19,7 @@ func TestFullBusinessContractNativeCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(order) != 85 || len(optionalBusinessTables) != 41 {
+	if len(order) != 86 || len(optionalBusinessTables) != 42 {
 		t.Fatal("reviewed full scope differs")
 	}
 	body, manifest, err := schema.NativeArtifact()
@@ -48,7 +48,7 @@ func TestFullBusinessContractNativeCoverage(t *testing.T) {
 			}
 		}
 	}
-	if len(manifest.BusinessTables) != 84 {
+	if len(manifest.BusinessTables) != 85 {
 		t.Fatal("native scope drift")
 	}
 	positions := map[string]int{}

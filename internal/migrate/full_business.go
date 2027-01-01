@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const FullBusinessVersion = 2026122501
+const FullBusinessVersion = 2027010101
 const FullBusinessBillingSHA256 = "a7133f3ef2ea9013a055cfd1442a7488d2b837f289e0f5d9b61624d4fde9bc53"
 const fullBusinessBatch = 1000
 
@@ -115,7 +115,7 @@ type CoreUsersDiff struct {
 
 func fullBusinessContract() (map[string]businessTable, []string, error) {
 	var tables map[string]businessTable
-	if json.Unmarshal(fullBusinessContractJSON, &tables) != nil || len(tables) != 85 {
+	if json.Unmarshal(fullBusinessContractJSON, &tables) != nil || len(tables) != 86 {
 		return nil, nil, errors.New("invalid compiled full-business catalog")
 	}
 	_, manifest, err := schema.NativeArtifact()
@@ -175,6 +175,7 @@ func businessColumnList(names []string) string {
 }
 
 var optionalBusinessTables = map[string]bool{
+	"ads_provider_settings":              true,
 	"core_entitlement_decisions":         true,
 	"core_idempotency_keys":              true,
 	"core_usage_events":                  true,
@@ -878,7 +879,7 @@ var businessUserReferences = map[string][]string{
 	"email_campaigns": {"created_by"}, "email_onboarding_steps": {"updated_by"}, "email_deliveries": {"user_id"}, "email_recipient_leases": {"user_id"}, "email_suppressions": {"updated_by"},
 	"email_management_settings": {"updated_by"}, "email_preferences": {"user_id"},
 	"email_preference_tokens": {"user_id"}, "email_preference_events": {"user_id"},
-	"homepage_video_settings": {"updated_by"}, "account_lifecycle_events": {"actor_ref"}, "task_session_events": {"actor_id"},
+	"ads_provider_settings": {"updated_by"}, "homepage_video_settings": {"updated_by"}, "account_lifecycle_events": {"actor_ref"}, "task_session_events": {"actor_id"},
 }
 
 func projectBusinessRow(name string, row rawRow, source []ColumnDefinition, table businessTable, mapping map[string]string) error {
