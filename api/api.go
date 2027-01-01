@@ -142,6 +142,9 @@ type handler struct {
 	agentUsersCacheTTL                time.Duration
 	agentUsersCacheMu                 sync.Mutex
 	agentUsersCache                   map[string]cachedAgentUsersEntry
+	adTierCacheTTL                    time.Duration
+	adTierCacheMu                     sync.RWMutex
+	adTierCache                       map[string]cachedAdTierEntry
 	usageSummaryCacheTTL              time.Duration
 	usageSummaryCacheMu               sync.Mutex
 	usageSummaryCache                 map[string]cachedUsageSummaryEntry
@@ -490,6 +493,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		resetTTL:                       defaultPasswordResetTTL,
 		reactivationCodes:              make(map[string]accountReactivationCode),
 		oauthExchangeTTL:               defaultOAuthExchangeCodeTTL,
+		adTierCacheTTL:                 defaultAdTierCacheTTL,
+		adTierCache:                    make(map[string]cachedAdTierEntry),
 		bridgeCredentials:              make(map[string]memoryBridgeCredential),
 		registrationProbeByIP:          auth.NewRateLimiter(registrationProbeIPLimit, registrationProbeIPWindow),
 		registrationProbeByEmail:       auth.NewRateLimiter(registrationProbeEmailLimit, registrationProbeEmailWindow),
@@ -565,8 +570,10 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	r.GET("/api/ping", func(c *gin.Context) {
 		c.JSON(http.StatusOK, RuntimeImageMetadata())
 	})
+	r.GET("/api/public/ads-config", h.getPublicAdsConfig)
 
 	authGroup := r.Group("/api/auth")
+	authGroup.GET("/ad-tier", h.getAdTier)
 
 	authGroup.POST("/register", h.register)
 	authGroup.POST("/register/verify", h.verifyEmail)
@@ -729,6 +736,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	}
 	authProtected.GET("/admin/homepage-video", h.getHomepageVideoSettings)
 	authProtected.PUT("/admin/homepage-video", h.updateHomepageVideoSettings)
+	authProtected.GET("/admin/ads-config", h.getAdsProviderConfig)
+	authProtected.PUT("/admin/ads-config", h.updateAdsProviderConfig)
 
 	if !h.disableLegacyBillingRoutes {
 		// Billing plan catalog CRUD (billing P1); reuses admin settings permissions.

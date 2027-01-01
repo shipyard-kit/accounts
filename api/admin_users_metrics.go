@@ -24,7 +24,7 @@ const (
 	// explicit permission.
 	permissionAdminAgentsGrantsWrite = "admin.agents.grants.write"
 	permissionAdminUsersPause        = "admin.users.pause.write"
-	permissionAdminUsersResume   = "admin.users.resume.write"
+	permissionAdminUsersResume       = "admin.users.resume.write"
 	// Distinct from pause/resume above, which move AccountQuotaState's
 	// ProxyAccessState (VLESS). These two move users.active -- the flag
 	// auth.RequireActiveUser checks on every protected endpoint, so an
@@ -47,17 +47,17 @@ const (
 )
 
 var defaultOperatorPermissions = map[string]bool{
-	permissionXConnectZeroRead:   true,
-	permissionXConnectZeroManage: false,
-	permissionAdminSettingsRead:  true,
-	permissionAdminSettingsWrite: false,
-	permissionAdminUsersMetrics:  true,
-	permissionAdminBillingLedger: true,
+	permissionXConnectZeroRead:       true,
+	permissionXConnectZeroManage:     false,
+	permissionAdminSettingsRead:      true,
+	permissionAdminSettingsWrite:     false,
+	permissionAdminUsersMetrics:      true,
+	permissionAdminBillingLedger:     true,
 	permissionAdminUsersListRead:     true,
 	permissionAdminAgentsStatus:      true,
 	permissionAdminAgentsGrantsWrite: false,
 	permissionAdminUsersPause:        true,
-	permissionAdminUsersResume:   true,
+	permissionAdminUsersResume:       true,
 	// Asymmetric on purpose. Restoring an account an operator is already
 	// fielding a support request about is low risk and reversible, so it sits
 	// with pause/resume. Withdrawing every protected endpoint from an account
@@ -244,4 +244,8 @@ func registerAdminRoutes(group *gin.RouterGroup, h *handler) {
 	// Sandbox mode
 	admin.GET("/sandbox/binding", h.getSandboxBinding)
 	admin.POST("/sandbox/bind", h.bindSandboxNode)
+
+	// Ads provider configuration
+	admin.GET("/ads-config", h.getAdsProviderConfig)
+	admin.PUT("/ads-config", h.updateAdsProviderConfig)
 }

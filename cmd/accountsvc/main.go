@@ -2071,6 +2071,7 @@ func openAdminSettingsDB(cfg config.Store) (*gorm.DB, func(context.Context) erro
 	if !cfg.SchemaManaged {
 		if err := db.AutoMigrate(
 			&model.AdminSetting{},
+			&model.AdsProviderSetting{},
 			&model.HomepageVideoSetting{},
 			&model.EmailManagementSetting{},
 			&model.EmailPreference{},

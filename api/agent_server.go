@@ -254,6 +254,7 @@ func (h *handler) invalidateAgentUsersCache() {
 	h.agentUsersCacheMu.Lock()
 	clear(h.agentUsersCache)
 	h.agentUsersCacheMu.Unlock()
+	h.invalidateAdTierCache("")
 }
 
 func (h *handler) authorizedAgentClientsForIdentityWithPolicy(ctx context.Context, identity agentserver.Identity, rawAllowedEmails string) ([]xrayconfig.Client, *agentproto.RoutingPolicy, string, error) {
