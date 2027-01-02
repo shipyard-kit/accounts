@@ -1,0 +1,52 @@
+name: Mode A Cloud Run Canary (accounts)
+
+# Temporary Cloud Run canary validation BEFORE promoting to prod-k3s-v6 VPS selfhost.
+# - Core production traffic ALWAYS stays on prod-k3s-v6 VPS selfhost Primary.
+# - Cloud Run canary is ephemeral, IAM-protected, zero-side-effect, and deleted immediately
+#   on completion (success/failure/cancel) together with its Artifact Registry image.
+# - Unconditional 60m hard ceiling enforced by reaper + GCP-native 3600s AR cleanup policy.
+# - Observability cloud (Guance) is strictly optional and not required for this gate.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_image_ref:
+        description: "Immutable GHCR image ref (e.g. ghcr.io/shipyard-kit/accounts:sha-<hex>)"
+        required: true
+        type: string
+      dry_run:
+        description: "Plan-only mode (true by default; set false to run live ephemeral Cloud Run canary)"
+        required: false
+        type: boolean
+        default: true
+      ttl_minutes:
+        description: "Ephemeral canary TTL in minutes (strictly 15..60; default 30)"
+        required: false
+        type: number
+        default: 30
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+jobs:
+  cloudrun-canary:
+    uses: shipyard-kit/.github/.github/workflows/reusable-canary-offload.yml@main
+    with:
+      service_name: accounts
+      source_image_ref: ${{ inputs.source_image_ref }}
+      gcp_project_id: xworktech-canary
+      gcp_region: asia-northeast1
+      container_port: 8080
+      env_vars: "DB_MAX_OPEN_CONNS=2,DB_MAX_IDLE_CONNS=1"
+      allow_unauthenticated: false
+      ttl_minutes: ${{ inputs.ttl_minutes }}
+      dry_run: ${{ inputs.dry_run }}
+      cleanup_after_probe: true
+      cleanup_on_failure: true
+      cleanup_artifact_image: true
+      probe_paths_json: '[{"method":"GET","path":"/api/ping","expect_status":200},{"method":"GET","path":"/api/auth/session","expect_status":401},{"method":"POST","path":"/api/auth/login","expect_status":400,"body":{}}]'
+    secrets:
+      gcp_workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      gcp_service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
