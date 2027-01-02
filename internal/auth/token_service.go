@@ -33,6 +33,18 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// OIDCIDTokenClaims represents standard OIDC ID Token JWT claims issued by the OIDC Provider.
+type OIDCIDTokenClaims struct {
+	Nonce             string   `json:"nonce,omitempty"`
+	AuthTime          int64    `json:"auth_time,omitempty"`
+	Email             string   `json:"email,omitempty"`
+	EmailVerified     bool     `json:"email_verified"`
+	Name              string   `json:"name,omitempty"`
+	PreferredUsername string   `json:"preferred_username,omitempty"`
+	Roles             []string `json:"roles,omitempty"`
+	jwt.RegisteredClaims
+}
+
 // JWK represents an RFC 8037 Ed25519 JSON Web Key entry.
 type JWK struct {
 	KeyType   string `json:"kty"`
@@ -183,6 +195,31 @@ func (s *TokenService) signAccessClaims(claims Claims) (string, error) {
 	}
 	accessToken := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return accessToken.SignedString([]byte(s.accessSecret))
+}
+
+// HasAsymmetricSigningKey reports whether the token service is configured with
+// an Ed25519 private signing key exposed via JWKS.
+func (s *TokenService) HasAsymmetricSigningKey() bool {
+	return s != nil && len(s.signingPrivateKey) == ed25519.PrivateKeySize
+}
+
+// SignOIDCIDToken signs an OIDC ID Token using the configured Ed25519 signing
+// key (matching /.well-known/jwks.json) or falls back to HS256 when no
+// asymmetric key is configured.
+func (s *TokenService) SignOIDCIDToken(claims OIDCIDTokenClaims) (string, error) {
+	if s == nil {
+		return "", errors.New("token service is not configured")
+	}
+	if s.HasAsymmetricSigningKey() {
+		idToken := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+		idToken.Header["kid"] = s.signingKeyID
+		return idToken.SignedString(s.signingPrivateKey)
+	}
+	if strings.TrimSpace(s.accessSecret) == "" {
+		return "", errors.New("signing key is not configured")
+	}
+	idToken := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return idToken.SignedString([]byte(s.accessSecret))
 }
 
 func (s *TokenService) eddsaVerificationKey(kid string) (ed25519.PublicKey, error) {
