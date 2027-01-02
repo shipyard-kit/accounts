@@ -127,3 +127,44 @@ func TestLoadJWTSigningConfigFromEnv(t *testing.T) {
 		t.Fatalf("LoadJWTSigningConfigFromEnv(64B) failed: %v", err)
 	}
 }
+
+func TestSignOIDCIDTokenEdDSAAndHS256(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edSvc := NewTokenService(TokenConfig{
+		AccessSecret:      "hs-secret",
+		SigningKeyID:      "oidc-kid-1",
+		SigningPrivateKey: priv,
+	})
+	if !edSvc.HasAsymmetricSigningKey() {
+		t.Fatal("expected HasAsymmetricSigningKey() == true")
+	}
+	idToken, err := edSvc.SignOIDCIDToken(OIDCIDTokenClaims{
+		Email:         "admin@svc.plus",
+		EmailVerified: true,
+		Nonce:         "n-1",
+	})
+	if err != nil || idToken == "" {
+		t.Fatalf("SignOIDCIDToken(EdDSA) failed: %v", err)
+	}
+	if len(edSvc.JWKS().Keys) != 1 || edSvc.JWKS().Keys[0].X != base64.RawURLEncoding.EncodeToString(pub) {
+		t.Fatalf("unexpected JWKS for EdDSA ID token signing")
+	}
+
+	hsSvc := NewTokenService(TokenConfig{
+		AccessSecret: "hs-secret",
+	})
+	if hsSvc.HasAsymmetricSigningKey() {
+		t.Fatal("expected HasAsymmetricSigningKey() == false")
+	}
+	hsIDToken, err := hsSvc.SignOIDCIDToken(OIDCIDTokenClaims{
+		Email:         "admin@svc.plus",
+		EmailVerified: true,
+	})
+	if err != nil || hsIDToken == "" {
+		t.Fatalf("SignOIDCIDToken(HS256) failed: %v", err)
+	}
+}

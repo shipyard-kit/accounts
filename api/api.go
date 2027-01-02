@@ -129,6 +129,8 @@ type handler struct {
 	tokenService                      *auth.TokenService
 	oauthProviders                    map[string]auth.OAuthProvider
 	flagdClient                       *ofrep.FlagdClient
+	oidcProvider                      *oidcProviderState
+	oidcProviderConfigured            bool
 	appleNativeVerifier               *oidc.IDTokenVerifier
 	googleNativeVerifier              *oidc.IDTokenVerifier
 	oauthFrontendURL                  string
@@ -526,6 +528,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	h.initAppleOAuthFromEnv()
 	h.initZitadelOAuthFromEnv()
 	h.initFlagdClientFromEnv()
+	h.initOIDCProviderFromEnv()
 
 	if h.tokenService != nil && h.store != nil {
 		h.tokenService.SetStore(h.store)
@@ -555,6 +558,12 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		}
 		c.Data(http.StatusOK, "application/json", payload)
 	})
+
+	r.GET("/.well-known/openid-configuration", h.oidcDiscovery)
+	r.GET("/oauth/authorize", h.oidcAuthorize)
+	r.POST("/oauth/token", h.oidcToken)
+	r.GET("/oauth/userinfo", h.oidcUserInfo)
+	r.POST("/oauth/userinfo", h.oidcUserInfo)
 
 	r.GET("/readyz", func(c *gin.Context) {
 		if h.dbHealth == nil {
