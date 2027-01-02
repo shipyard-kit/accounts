@@ -316,3 +316,30 @@ func TestLoadManagedRuntimeKeepsSchemaManagedTrueWhenEnvFalse(t *testing.T) {
 		t.Fatal("expected managed runtime to remain active")
 	}
 }
+
+func TestLoadZitadelAndFlagdEnvOverrides(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "account.yaml")
+	if err := os.WriteFile(configPath, []byte("store:\n  driver: memory\n"), 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
+
+	t.Setenv("ZITADEL_ISSUER_URL", "https://zitadel.example.invalid")
+	t.Setenv("ZITADEL_CLIENT_ID", "zid-client-1")
+	t.Setenv("ZITADEL_CLIENT_SECRET", "zid-secret-1")
+	t.Setenv("ZITADEL_REDIRECT_URL", "https://accounts.example.invalid/api/auth/oauth/callback/zitadel")
+	t.Setenv("FLAGD_OFREP_URL", "http://flagd.flagd-sit.svc.cluster.local:8016")
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.Auth.OAuth.Zitadel.IssuerURL != "https://zitadel.example.invalid" ||
+		cfg.Auth.OAuth.Zitadel.ClientID != "zid-client-1" ||
+		cfg.Auth.OAuth.Zitadel.ClientSecret != "zid-secret-1" ||
+		cfg.Auth.OAuth.Zitadel.RedirectURL != "https://accounts.example.invalid/api/auth/oauth/callback/zitadel" {
+		t.Fatalf("unexpected Zitadel config: %+v", cfg.Auth.OAuth.Zitadel)
+	}
+	if cfg.FlagdOFREPURL != "http://flagd.flagd-sit.svc.cluster.local:8016" {
+		t.Fatalf("FlagdOFREPURL = %q", cfg.FlagdOFREPURL)
+	}
+}

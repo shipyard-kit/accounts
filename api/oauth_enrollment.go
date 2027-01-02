@@ -325,6 +325,9 @@ func (h *handler) oauthLogin(c *gin.Context) {
 			respondError(c, http.StatusForbidden, "read_only_account", "read-only accounts cannot link providers")
 			return
 		}
+		if providerName == "zitadel" && !h.evaluateZitadelSSOGate(c, user.ID, user.Email, normalizeOFREPRole(user.Role)) {
+			return
+		}
 		if intent.ReturnTo == "" {
 			intent.ReturnTo = "/panel"
 		}
@@ -441,6 +444,9 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	}
 	if providerName == "apple" && strings.TrimSpace(profile.Name) == "" {
 		profile.Name = parseAppleUserName(oauthParam(c, "user"))
+	}
+	if providerName == "zitadel" && !h.enforceZitadelSSOGate(c, profile) {
+		return
 	}
 	if intent.LinkUserID != "" {
 		h.completeOAuthLink(c, intent, providerName, profile)

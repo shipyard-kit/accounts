@@ -198,6 +198,15 @@ func resolveTrustedAttr(name string, tc TrustedContext) (string, bool) {
 		return tc.UserID, tc.UserID != ""
 	case "tenantId":
 		return tc.TenantID, tc.TenantID != ""
+	case "email":
+		email := strings.ToLower(strings.TrimSpace(tc.Email))
+		return email, email != ""
+	case "email_domain":
+		domain := strings.ToLower(strings.TrimSpace(tc.EmailDomain))
+		if domain == "" {
+			domain = EmailDomainOf(tc.Email)
+		}
+		return domain, domain != ""
 	case "role":
 		return tc.Role, tc.Role != ""
 	case "plan":
@@ -288,6 +297,16 @@ func (a *SelfHostedAdapter) evaluateAllFlagd(ctx context.Context, entries []Flag
 	return BulkEvaluationResult{Flags: filtered}, nil
 }
 
+// EmailDomainOf returns the lowercased domain part of email, or "" if absent.
+func EmailDomainOf(email string) string {
+	normalized := strings.ToLower(strings.TrimSpace(email))
+	at := strings.LastIndex(normalized, "@")
+	if at < 0 || at+1 >= len(normalized) {
+		return ""
+	}
+	return normalized[at+1:]
+}
+
 func trustedContextToOFREPMap(tc TrustedContext) map[string]any {
 	out := map[string]any{
 		"targetingKey":  tc.TargetingKey,
@@ -304,6 +323,16 @@ func trustedContextToOFREPMap(tc TrustedContext) map[string]any {
 	}
 	if tc.Plan != "" {
 		out["plan"] = tc.Plan
+	}
+	if email := strings.ToLower(strings.TrimSpace(tc.Email)); email != "" {
+		out["email"] = email
+		if domain := strings.ToLower(strings.TrimSpace(tc.EmailDomain)); domain != "" {
+			out["email_domain"] = domain
+		} else if derived := EmailDomainOf(email); derived != "" {
+			out["email_domain"] = derived
+		}
+	} else if domain := strings.ToLower(strings.TrimSpace(tc.EmailDomain)); domain != "" {
+		out["email_domain"] = domain
 	}
 	for k, v := range tc.ClientAttrs {
 		out[k] = v

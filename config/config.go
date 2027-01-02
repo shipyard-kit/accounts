@@ -36,6 +36,7 @@ type Config struct {
 	Agent           Agent            `yaml:"agent"`
 	Agents          Agents           `yaml:"agents"`
 	ReviewAccount   ReviewAccount    `yaml:"reviewAccount"`
+	FlagdOFREPURL   string           `yaml:"flagdOfrepUrl"`
 }
 
 // Registration controls signup verification independently of recovery email.
@@ -109,11 +110,20 @@ type Auth struct {
 
 // OAuth defines OAuth2 configuration for multiple providers.
 type OAuth struct {
-	RedirectURL string             `yaml:"redirectUrl"`
-	FrontendURL string             `yaml:"frontendUrl"`
-	GitHub      OAuthProvider      `yaml:"github"`
-	Google      OAuthProvider      `yaml:"google"`
-	Apple       AppleOAuthProvider `yaml:"apple"`
+	RedirectURL string               `yaml:"redirectUrl"`
+	FrontendURL string               `yaml:"frontendUrl"`
+	GitHub      OAuthProvider        `yaml:"github"`
+	Google      OAuthProvider        `yaml:"google"`
+	Apple       AppleOAuthProvider   `yaml:"apple"`
+	Zitadel     ZitadelOAuthProvider `yaml:"zitadel"`
+}
+
+// ZitadelOAuthProvider defines configuration for Zitadel OpenID Connect authentication.
+type ZitadelOAuthProvider struct {
+	IssuerURL    string `yaml:"issuerUrl"`
+	ClientID     string `yaml:"clientId"`
+	ClientSecret string `yaml:"clientSecret"`
+	RedirectURL  string `yaml:"redirectUrl"`
 }
 
 // OAuthProvider defines configuration for a single OAuth2 provider.
@@ -252,6 +262,7 @@ func Load(path string) (*Config, error) {
 			if !runtime.Managed() {
 				cfg := &Config{}
 				cfg.Store.SchemaManaged = schemaManaged
+				applyZitadelAndFlagdOverrides(cfg)
 				return cfg, nil
 			}
 			b = nil
@@ -297,7 +308,26 @@ func Load(path string) (*Config, error) {
 	if err := applyStorePoolOverrides(&cfg.Store); err != nil {
 		return nil, err
 	}
+	applyZitadelAndFlagdOverrides(&cfg)
 	return &cfg, nil
+}
+
+func applyZitadelAndFlagdOverrides(cfg *Config) {
+	if v := strings.TrimSpace(os.Getenv("ZITADEL_ISSUER_URL")); v != "" {
+		cfg.Auth.OAuth.Zitadel.IssuerURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ZITADEL_CLIENT_ID")); v != "" {
+		cfg.Auth.OAuth.Zitadel.ClientID = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ZITADEL_CLIENT_SECRET")); v != "" {
+		cfg.Auth.OAuth.Zitadel.ClientSecret = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ZITADEL_REDIRECT_URL")); v != "" {
+		cfg.Auth.OAuth.Zitadel.RedirectURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FLAGD_OFREP_URL")); v != "" {
+		cfg.FlagdOFREPURL = v
+	}
 }
 
 func applyStorePoolOverrides(st *Store) error {

@@ -55,3 +55,31 @@ rules:
     enabled: true
     defaultVariant: off
     rules: []
+
+  iam.zitadel_sso_enabled:
+    enabled: true
+    defaultVariant: off
+    rules:
+      - name: allow-admin-email
+        conditions:
+          - attribute: email
+            operator: eq
+            value: admin@svc.plus
+        variant: on
+        rolloutPercent: 100
+      - name: allow-internal-domain
+        conditions:
+          - attribute: email_domain
+            operator: eq
+            value: svc.plus
+        variant: on
+        rolloutPercent: 100
+      - name: allow-privileged-role
+        conditions:
+          - attribute: role
+            operator: in
+            values:
+              - admin
+              - operator
+        variant: on
+        rolloutPercent: 100

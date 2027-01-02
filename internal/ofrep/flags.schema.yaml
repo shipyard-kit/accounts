@@ -78,3 +78,14 @@ flags:
     variants:
       off: false
       on: true
+
+  - key: iam.zitadel_sso_enabled
+    type: boolean
+    defaultValue: false
+    exposure: internal
+    owner: team-iam
+    expiresAt: "2027-12-31T00:00:00Z"
+    description: "Internal-only fail-closed gate for Zitadel OIDC SSO login."
+    variants:
+      off: false
+      on: true
