@@ -1316,3 +1316,141 @@ func TestGoogleNativeLoginFlowAndGuards(t *testing.T) {
 		t.Fatalf("allowed web GOOGLE_CLIENT_ID AZP: got %d %s", okWebAZPRec.Code, okWebAZPRec.Body.String())
 	}
 }
+
+func TestMobileOAuthXWorkmateClientAndRedirectModes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	profile := &auth.OAuthUserProfile{ID: "xwm-google-1", Email: "xwm@example.invalid", Verified: true}
+	user := seedActiveUser(t, st, "XWorkmate Mobile User", profile.Email, uuid.NewString())
+
+	router := gin.New()
+	RegisterRoutes(router, WithStore(st), WithOAuthProviders(map[string]auth.OAuthProvider{
+		"google": &stubOAuthProvider{profile: profile},
+	}))
+
+	// 1. Availability advertises both xconnect and xworkmate-mobile clients.
+	avail := httptest.NewRecorder()
+	router.ServeHTTP(avail, httptest.NewRequest(http.MethodGet, "/api/auth/oauth/mobile/google?availability=1", nil))
+	if avail.Code != http.StatusOK || !strings.Contains(avail.Body.String(), `"xworkmate-mobile"`) || !strings.Contains(avail.Body.String(), `"xconnect"`) {
+		t.Fatalf("expected clients list in availability, got %d %s", avail.Code, avail.Body.String())
+	}
+
+	// 2. Unknown client_id rejected with 400 invalid_client.
+	state := strings.Repeat("1", 64)
+	badClient := httptest.NewRecorder()
+	router.ServeHTTP(badClient, httptest.NewRequest(http.MethodGet, mobileStartURL("google", state, mockOAuthBrowserKey)+"&client_id=unknown-app", nil))
+	if badClient.Code != http.StatusBadRequest || !strings.Contains(badClient.Body.String(), "invalid_client") {
+		t.Fatalf("expected 400 invalid_client, got %d %s", badClient.Code, badClient.Body.String())
+	}
+
+	// 3. Invalid redirect_mode for each client rejected with 400 invalid_request.
+	for _, extra := range []string{
+		"&client_id=xconnect&redirect_mode=universal_link",
+		"&client_id=xworkmate-mobile&redirect_mode=evil",
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, mobileStartURL("google", state, mockOAuthBrowserKey)+extra, nil))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_request") {
+			t.Fatalf("extra %q: got %d %s, want 400 invalid_request", extra, w.Code, w.Body.String())
+		}
+	}
+
+	// 4. Verify callback destinations and full PKCE exchange for all valid client/mode combinations.
+	cases := []struct {
+		name       string
+		extraQuery string
+		wantScheme string
+		wantHost   string
+		wantPath   string
+	}{
+		{
+			name:       "default omitted client preserves xconnect scheme",
+			extraQuery: "",
+			wantScheme: "plus.svc.xconnect.auth",
+			wantHost:   "oauth",
+			wantPath:   "/callback",
+		},
+		{
+			name:       "explicit xconnect scheme",
+			extraQuery: "&client_id=xconnect&redirect_mode=scheme",
+			wantScheme: "plus.svc.xconnect.auth",
+			wantHost:   "oauth",
+			wantPath:   "/callback",
+		},
+		{
+			name:       "xworkmate-mobile default universal link",
+			extraQuery: "&client_id=xworkmate-mobile",
+			wantScheme: "https",
+			wantHost:   "accounts.svc.plus",
+			wantPath:   "/app/xworkmate/oauth/callback",
+		},
+		{
+			name:       "xworkmate-mobile explicit universal_link",
+			extraQuery: "&client_id=xworkmate-mobile&redirect_mode=universal_link",
+			wantScheme: "https",
+			wantHost:   "accounts.svc.plus",
+			wantPath:   "/app/xworkmate/oauth/callback",
+		},
+		{
+			name:       "xworkmate-mobile explicit dedicated scheme",
+			extraQuery: "&client_id=xworkmate-mobile&redirect_mode=scheme",
+			wantScheme: "plus.svc.xworkmate.auth",
+			wantHost:   "oauth",
+			wantPath:   "/callback",
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caseState := strings.Repeat(string(rune('a'+i)), 64)
+			opened := httptest.NewRecorder()
+			router.ServeHTTP(opened, httptest.NewRequest(http.MethodGet, mobileStartURL("google", caseState, mockOAuthBrowserKey)+tc.extraQuery, nil))
+			if opened.Code != http.StatusTemporaryRedirect {
+				t.Fatalf("start: got %d %s", opened.Code, opened.Body.String())
+			}
+			stateCookie := findCookie(opened.Result().Cookies(), oauthStateCookie)
+			loc, _ := url.Parse(opened.Header().Get("Location"))
+			cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/google?code=stub&state="+loc.Query().Get("state"), nil)
+			cbReq.AddCookie(stateCookie)
+			cbRec := httptest.NewRecorder()
+			router.ServeHTTP(cbRec, cbReq)
+			if cbRec.Code != http.StatusSeeOther {
+				t.Fatalf("callback: got %d %s", cbRec.Code, cbRec.Body.String())
+			}
+			redirect, _ := url.Parse(cbRec.Header().Get("Location"))
+			if redirect == nil || redirect.Scheme != tc.wantScheme || redirect.Host != tc.wantHost || redirect.Path != tc.wantPath ||
+				redirect.Query().Get("state") != caseState || redirect.Query().Get("exchange_code") == "" || len(redirect.Query()) != 2 {
+				t.Fatalf("unexpected callback URL: %s", cbRec.Header().Get("Location"))
+			}
+			data := postOAuthExchange(t, router, map[string]string{"exchange_code": redirect.Query().Get("exchange_code")}, mockOAuthBrowserKey, http.StatusOK)
+			if data["token"] == nil {
+				t.Fatalf("expected session token, got %+v", data)
+			}
+		})
+	}
+
+	// 5. Tampered stored ClientID rejected on callback.
+	tamperedState := strings.Repeat("7", 64)
+	browserSum := sha256.Sum256([]byte(mockOAuthBrowserKey))
+	intentJSON, _ := json.Marshal(oauthIntent{
+		Provider:     "google",
+		MobileState:  strings.Repeat("8", 64),
+		BrowserHash:  hex.EncodeToString(browserSum[:]),
+		ClientID:     "rogue-client",
+		RedirectMode: "scheme",
+	})
+	exp := time.Now().Add(time.Minute)
+	if err := st.CreateOAuthExchangeCode(ctx, oauthRecordKey("state", tamperedState), string(intentJSON), exp, exp); err != nil {
+		t.Fatal(err)
+	}
+	tamperedReq := httptest.NewRequest(http.MethodGet, "/api/auth/oauth/callback/google?code=stub&state="+tamperedState, nil)
+	tamperedReq.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: tamperedState})
+	tamperedRec := httptest.NewRecorder()
+	router.ServeHTTP(tamperedRec, tamperedReq)
+	if tamperedRec.Code != http.StatusBadRequest || !strings.Contains(tamperedRec.Body.String(), "invalid_oauth_state") {
+		t.Fatalf("tampered ClientID callback: got %d %s, want 400 invalid_oauth_state", tamperedRec.Code, tamperedRec.Body.String())
+	}
+
+	_ = user
+}

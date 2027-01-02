@@ -804,6 +804,7 @@ type Store interface {
 	ListMFARecoveryCodes(ctx context.Context, userID string, now time.Time) ([]MFARecoveryCode, error)
 	RecordMFARecoveryCodeFailure(ctx context.Context, userID string, now time.Time, maxAttempts int, lockout time.Duration) (time.Time, error)
 	RevokeMFARecoveryCodes(ctx context.Context, userID string, now time.Time) error
+	ConsumeMFARecoveryCode(ctx context.Context, userID, recoveryCodeID string, now time.Time) error
 	RotateReviewPassword(ctx context.Context, userID, passwordHash string, now time.Time) error
 	CompleteMFAPasswordReset(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time) error
 
