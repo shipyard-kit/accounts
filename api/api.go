@@ -175,6 +175,7 @@ type handler struct {
 	passwordRecoveryConfirmByEmail *auth.RateLimiter
 	mfaRecoveryByIP                *auth.RateLimiter
 	mfaRecoveryByUser              *auth.RateLimiter
+	qrCreateByIP                   *auth.RateLimiter
 	loginAttemptsByIP              *auth.RateLimiter
 	loginAttemptsByIdentifier      *auth.RateLimiter
 
@@ -516,6 +517,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		passwordRecoveryConfirmByEmail: auth.NewRateLimiter(passwordRecoveryConfirmEmailLimit, passwordRecoveryConfirmEmailWindow),
 		mfaRecoveryByIP:                auth.NewRateLimiter(mfaRecoveryAttemptLimit, mfaRecoveryAttemptWindow),
 		mfaRecoveryByUser:              auth.NewRateLimiter(mfaRecoveryAttemptLimit, mfaRecoveryAttemptWindow),
+		qrCreateByIP:                   auth.NewRateLimiter(30, time.Minute),
 		deletionProofByIP:              auth.NewRateLimiter(30, time.Minute),
 		deletionProofByUser:            auth.NewRateLimiter(5, time.Minute),
 		loginAttemptsByIP:              auth.NewRateLimiter(loginIPAttemptLimit, loginIPAttemptWindow),
@@ -560,6 +562,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	})
 
 	r.GET("/.well-known/openid-configuration", h.oidcDiscovery)
+	r.GET("/.well-known/xworkmate-ecosystem.json", h.getXWorkmateEcosystem)
 	r.GET("/oauth/authorize", h.oidcAuthorize)
 	r.POST("/oauth/token", h.oidcToken)
 	r.GET("/oauth/userinfo", h.oidcUserInfo)
@@ -618,6 +621,13 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authGroup.POST("/login", h.login)
 	authGroup.POST("/mfa/verify", h.verifyMFALogin)
 
+	// Cross-device QR login authorization transactions (A-2 / Gap-A2).
+	authGroup.POST("/qr/tx", h.createQRAuthTx)
+	authGroup.GET("/qr/tx/:txId", h.getQRAuthTx)
+	authGroup.POST("/qr/tx/:txId/approve", h.approveQRAuthTx)
+	authGroup.POST("/qr/tx/:txId/reject", h.rejectQRAuthTx)
+	authGroup.POST("/qr/tx/:txId/redeem", h.redeemQRAuthTx)
+
 	// Token exchange endpoint - converts one-time OAuth exchange code to a real session token.
 	authGroup.POST("/token/exchange", h.exchangeToken)
 
@@ -674,6 +684,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	authProtected.GET("/admin/users/:userId/network-access", h.adminGetNetworkMembership)
 	authProtected.PUT("/admin/users/:userId/network-access", h.adminPutNetworkMembership)
 	authProtected.GET("/session", h.session)
+	authProtected.POST("/portal/handoff", h.createPortalHandoff)
 	authProtected.GET("/oauth/identities", h.listOAuthIdentities)
 	authProtected.DELETE("/session", h.deleteSession)
 	authProtected.GET("/xworkmate/profile", h.getXWorkmateProfile)
@@ -890,6 +901,7 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 	internalGroup.GET("/public-overview", h.internalPublicOverview)
 	internalGroup.GET("/sandbox/guest", h.internalSandboxGuest)
 	internalGroup.GET("/network/identities", h.internalNetworkIdentities)
+	internalGroup.POST("/portal/handoff/redeem", h.redeemPortalHandoff)
 	internalGroup.POST("/bridge/credentials/introspect", h.introspectBridgeCredential)
 	internalGroup.GET("/policy/:accountUUID", h.internalAccountPolicy)
 	if !h.disableLegacyAgentServerRoutes {
@@ -1904,7 +1916,7 @@ func (h *handler) verifyMFALogin(c *gin.Context) {
 	if method == "" {
 		method = "totp"
 	}
-	if method != "totp" {
+	if method != "totp" && method != "recovery_code" {
 		respondError(c, http.StatusBadRequest, "unsupported_mfa_method", "unsupported mfa method")
 		return
 	}
@@ -1929,19 +1941,71 @@ func (h *handler) verifyMFALogin(c *gin.Context) {
 		return
 	}
 
-	valid, err := totp.ValidateCustom(code, user.MFATOTPSecret, time.Now().UTC(), totp.ValidateOpts{
-		Period:    30,
-		Skew:      1,
-		Digits:    otp.DigitsSix,
-		Algorithm: otp.AlgorithmSHA1,
-	})
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "invalid_mfa_code", "invalid totp code")
-		return
-	}
-	if !valid {
-		respondError(c, http.StatusUnauthorized, "invalid_mfa_code", "invalid totp code")
-		return
+	switch method {
+	case "totp":
+		valid, err := totp.ValidateCustom(code, user.MFATOTPSecret, time.Now().UTC(), totp.ValidateOpts{
+			Period:    30,
+			Skew:      1,
+			Digits:    otp.DigitsSix,
+			Algorithm: otp.AlgorithmSHA1,
+		})
+		if err != nil {
+			respondError(c, http.StatusInternalServerError, "invalid_mfa_code", "invalid totp code")
+			return
+		}
+		if !valid {
+			respondError(c, http.StatusUnauthorized, "invalid_mfa_code", "invalid totp code")
+			return
+		}
+	case "recovery_code":
+		if !allowAuthProbe(c, h.mfaRecoveryByIP, h.mfaRecoveryByUser, user.ID) {
+			return
+		}
+		normalized := normalizeMFARecoveryCode(code)
+		if len(normalized) < minMFARecoveryCodeLength {
+			respondError(c, http.StatusUnauthorized, "invalid_mfa_code", "invalid recovery code")
+			return
+		}
+		now := time.Now().UTC()
+		codes, err := h.store.ListMFARecoveryCodes(c.Request.Context(), user.ID, now)
+		if err != nil {
+			respondError(c, http.StatusInternalServerError, "mfa_recovery_unavailable", "failed to verify recovery code")
+			return
+		}
+		for _, recoveryCode := range codes {
+			if now.Before(recoveryCode.LockedUntil) {
+				respondError(c, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+				return
+			}
+		}
+		var recoveryCodeID string
+		for _, recoveryCode := range codes {
+			if bcrypt.CompareHashAndPassword([]byte(recoveryCode.CodeHash), []byte(normalized)) == nil {
+				recoveryCodeID = recoveryCode.ID
+				break
+			}
+		}
+		if recoveryCodeID == "" {
+			lockedUntil, err := h.store.RecordMFARecoveryCodeFailure(c.Request.Context(), user.ID, now, maxMFAVerificationAttempts, mfaRecoveryCodeLockout)
+			if err != nil && !errors.Is(err, store.ErrMFARecoveryCodeInvalid) {
+				respondError(c, http.StatusInternalServerError, "mfa_recovery_unavailable", "failed to record recovery attempt")
+				return
+			}
+			if !lockedUntil.IsZero() {
+				respondError(c, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+				return
+			}
+			respondError(c, http.StatusUnauthorized, "invalid_mfa_code", "invalid recovery code")
+			return
+		}
+		if err := h.store.ConsumeMFARecoveryCode(c.Request.Context(), user.ID, recoveryCodeID, now); err != nil {
+			if errors.Is(err, store.ErrMFARecoveryCodeInvalid) {
+				respondError(c, http.StatusUnauthorized, "invalid_mfa_code", "invalid recovery code")
+				return
+			}
+			respondError(c, http.StatusInternalServerError, "mfa_recovery_unavailable", "failed to consume recovery code")
+			return
+		}
 	}
 
 	h.removeMFAChallenge(mfaTicket)

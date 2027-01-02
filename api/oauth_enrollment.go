@@ -35,6 +35,14 @@ const (
 	oauthEmailCodeTTL     = 5 * time.Minute
 	oauthEmailResend      = time.Minute
 	oauthEmailMaxAttempts = 5
+
+	mobileOAuthClientXConnect       = "xconnect"
+	mobileOAuthClientXWorkmate      = "xworkmate-mobile"
+	mobileOAuthRedirectModeScheme   = "scheme"
+	mobileOAuthRedirectModeUnivLink = "universal_link"
+	xconnectMobileCallbackScheme    = "plus.svc.xconnect.auth://oauth/callback"
+	xworkmateMobileCallbackScheme   = "plus.svc.xworkmate.auth://oauth/callback"
+	xworkmateMobileUniversalLink    = "https://accounts.svc.plus/app/xworkmate/oauth/callback"
 )
 
 type oauthIntent struct {
@@ -46,6 +54,34 @@ type oauthIntent struct {
 	Referral     string
 	LoopbackPort int    `json:",omitempty"`
 	LinkUserID   string `json:",omitempty"`
+	ClientID     string `json:",omitempty"`
+	RedirectMode string `json:",omitempty"`
+}
+
+func resolveMobileOAuthClient(clientID, redirectMode string) (resolvedClient, resolvedMode, callbackBase string, ok bool) {
+	id := strings.TrimSpace(clientID)
+	mode := strings.TrimSpace(redirectMode)
+	if id == "" {
+		id = mobileOAuthClientXConnect
+	}
+	switch id {
+	case mobileOAuthClientXConnect:
+		if mode == "" || mode == mobileOAuthRedirectModeScheme {
+			return id, mobileOAuthRedirectModeScheme, xconnectMobileCallbackScheme, true
+		}
+		return "", "", "", false
+	case mobileOAuthClientXWorkmate:
+		switch mode {
+		case "", mobileOAuthRedirectModeUnivLink:
+			return id, mobileOAuthRedirectModeUnivLink, xworkmateMobileUniversalLink, true
+		case mobileOAuthRedirectModeScheme:
+			return id, mobileOAuthRedirectModeScheme, xworkmateMobileCallbackScheme, true
+		default:
+			return "", "", "", false
+		}
+	default:
+		return "", "", "", false
+	}
 }
 
 type oauthEnrollment struct {
@@ -262,7 +298,11 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	if c.Query("availability") == "1" {
-		resp := gin.H{"mobileOAuth": "S256", "loopback": true}
+		resp := gin.H{
+			"mobileOAuth": "S256",
+			"loopback":    true,
+			"clients":     []string{mobileOAuthClientXConnect, mobileOAuthClientXWorkmate},
+		}
 		if provider == "google" {
 			if gp, ok := h.oauthProviders["google"].(interface{ ClientID() string }); ok && gp.ClientID() != "" {
 				resp["nativeClientId"] = gp.ClientID()
@@ -271,6 +311,17 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 			}
 		}
 		c.JSON(http.StatusOK, resp)
+		return
+	}
+	rawClientID := c.Query("client_id")
+	rawRedirectMode := c.Query("redirect_mode")
+	clientID, redirectMode, _, clientOK := resolveMobileOAuthClient(rawClientID, rawRedirectMode)
+	if !clientOK {
+		if raw := strings.TrimSpace(rawClientID); raw != "" && raw != mobileOAuthClientXConnect && raw != mobileOAuthClientXWorkmate {
+			respondError(c, http.StatusBadRequest, "invalid_client", "unsupported mobile OAuth client_id")
+			return
+		}
+		respondError(c, http.StatusBadRequest, "invalid_request", "invalid redirect_mode for client_id")
 		return
 	}
 	state := c.Query("state")
@@ -289,7 +340,14 @@ func (h *handler) mobileOAuthLogin(c *gin.Context) {
 		}
 		loopbackPort = port
 	}
-	h.startOAuth(c, oauthIntent{Provider: provider, MobileState: state, BrowserHash: hex.EncodeToString(raw), LoopbackPort: loopbackPort})
+	h.startOAuth(c, oauthIntent{
+		Provider:     provider,
+		MobileState:  state,
+		BrowserHash:  hex.EncodeToString(raw),
+		LoopbackPort: loopbackPort,
+		ClientID:     clientID,
+		RedirectMode: redirectMode,
+	})
 }
 
 func (h *handler) oauthLogin(c *gin.Context) {
@@ -376,7 +434,8 @@ func (h *handler) oauthCallback(c *gin.Context) {
 	}
 	if intent.MobileState != "" {
 		validPort := intent.LoopbackPort == 0 || (intent.LoopbackPort >= 1024 && intent.LoopbackPort <= 65535)
-		if !validOAuthToken(intent.MobileState) || intent.BrowserHash == "" || !validPort {
+		_, _, _, validClient := resolveMobileOAuthClient(intent.ClientID, intent.RedirectMode)
+		if !validOAuthToken(intent.MobileState) || intent.BrowserHash == "" || !validPort || !validClient {
 			respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
 			return
 		}
@@ -670,7 +729,12 @@ func redirectOAuthResult(c *gin.Context, intent oauthIntent, query url.Values) {
 			c.Redirect(http.StatusSeeOther, fmt.Sprintf("http://127.0.0.1:%d/oauth/callback?%s", intent.LoopbackPort, query.Encode()))
 			return
 		}
-		c.Redirect(http.StatusSeeOther, "plus.svc.xconnect.auth://oauth/callback?"+query.Encode())
+		_, _, callbackBase, ok := resolveMobileOAuthClient(intent.ClientID, intent.RedirectMode)
+		if !ok {
+			respondError(c, http.StatusBadRequest, "invalid_oauth_state", "restart OAuth to continue")
+			return
+		}
+		c.Redirect(http.StatusSeeOther, callbackBase+"?"+query.Encode())
 		return
 	}
 	if intent.ReturnTo != "" {

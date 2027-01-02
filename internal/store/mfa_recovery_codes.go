@@ -92,6 +92,25 @@ func (s *memoryStore) RevokeMFARecoveryCodes(ctx context.Context, userID string,
 	return nil
 }
 
+func (s *memoryStore) ConsumeMFARecoveryCode(ctx context.Context, userID, recoveryCodeID string, now time.Time) error {
+	_ = ctx
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(recoveryCodeID) == "" {
+		return ErrMFARecoveryCodeInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	user, ok := s.byID[userID]
+	if !ok || !user.Active || user.ArchivedAt != nil {
+		return ErrMFARecoveryCodeInvalid
+	}
+	code, ok := s.mfaRecoveryCodes[recoveryCodeID]
+	if !ok || code.UserID != userID || !code.ConsumedAt.IsZero() || !code.RevokedAt.IsZero() || !now.Before(code.ExpiresAt) || now.Before(code.LockedUntil) {
+		return ErrMFARecoveryCodeInvalid
+	}
+	code.ConsumedAt = now
+	return nil
+}
+
 func (s *memoryStore) CompleteMFAPasswordReset(ctx context.Context, userID, recoveryCodeID, passwordHash string, now time.Time) error {
 	return s.resetPassword(ctx, userID, recoveryCodeID, passwordHash, now, false)
 }
@@ -205,6 +224,22 @@ RETURNING locked_until`, userID, now.UTC(), maxAttempts, lockout.Seconds()).Scan
 func (s *postgresStore) RevokeMFARecoveryCodes(ctx context.Context, userID string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE public.mfa_recovery_codes SET revoked_at = $2
 WHERE user_uuid = $1 AND consumed_at IS NULL AND revoked_at IS NULL`, userID, now.UTC())
+	return err
+}
+
+func (s *postgresStore) ConsumeMFARecoveryCode(ctx context.Context, userID, recoveryCodeID string, now time.Time) error {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(recoveryCodeID) == "" {
+		return ErrMFARecoveryCodeInvalid
+	}
+	var consumedID string
+	err := s.db.QueryRowContext(ctx, `UPDATE public.mfa_recovery_codes
+SET consumed_at = $3
+WHERE id = $1 AND user_uuid = $2 AND consumed_at IS NULL AND revoked_at IS NULL
+  AND expires_at > $3 AND (locked_until IS NULL OR locked_until <= $3)
+RETURNING id::text`, recoveryCodeID, userID, now.UTC()).Scan(&consumedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrMFARecoveryCodeInvalid
+	}
 	return err
 }
 
