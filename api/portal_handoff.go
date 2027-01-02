@@ -151,12 +151,11 @@ func (h *handler) redeemPortalHandoff(c *gin.Context) {
 		respondError(c, http.StatusUnauthorized, "invalid_handoff_code", "handoff code is invalid or expired")
 		return
 	}
-	if reqTarget := strings.TrimSpace(req.TargetOrigin); reqTarget != "" {
-		normalized, ok := normalizeStrictHTTPSOrigin(reqTarget)
-		if !ok || normalized != peek.TargetOrigin {
-			respondError(c, http.StatusForbidden, "target_origin_mismatch", "targetOrigin does not match handoff code")
-			return
-		}
+	reqTarget := strings.TrimSpace(req.TargetOrigin)
+	normalized, ok := normalizeStrictHTTPSOrigin(reqTarget)
+	if reqTarget == "" || !ok || normalized != peek.TargetOrigin {
+		respondError(c, http.StatusForbidden, "target_origin_mismatch", "targetOrigin does not match handoff code")
+		return
 	}
 
 	// Atomically consume the handoff code once.

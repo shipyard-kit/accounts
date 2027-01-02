@@ -253,6 +253,14 @@ func TestPortalHandoffFlowAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected 401 without service token, got %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Missing targetOrigin must fail closed with 403 WITHOUT burning the code.
+	missingTargetRec := postInternal(map[string]string{
+		"handoffCode": created.HandoffCode,
+	}, internalToken)
+	if missingTargetRec.Code != http.StatusForbidden || !strings.Contains(missingTargetRec.Body.String(), "target_origin_mismatch") {
+		t.Fatalf("expected 403 target_origin_mismatch when targetOrigin omitted, got %d %s", missingTargetRec.Code, missingTargetRec.Body.String())
+	}
+
 	// Mismatched targetOrigin returns 403 WITHOUT burning the code.
 	mismatchRec := postInternal(map[string]string{
 		"handoffCode":  created.HandoffCode,
