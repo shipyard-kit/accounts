@@ -202,6 +202,16 @@ func ParseRuleSet(data []byte, schema *Schema) (*RuleSet, error) {
 	return &rs, nil
 }
 
+// Flag looks up any declared flag definition (public or internal) for trusted
+// server-side evaluation. HTTP handlers must continue using PublicFlag.
+func (s *Schema) Flag(key string) (FlagDefinition, bool) {
+	if s == nil {
+		return FlagDefinition{}, false
+	}
+	def, ok := s.byKey[key]
+	return def, ok
+}
+
 // PublicFlag looks up a flag strictly within the public exposure allowlist.
 func (s *Schema) PublicFlag(key string) (FlagDefinition, bool) {
 	def, ok := s.byKey[key]

@@ -31,6 +31,7 @@ import (
 	"account/internal/agentproto"
 	"account/internal/agentserver"
 	"account/internal/auth"
+	"account/internal/ofrep"
 	"account/internal/service"
 	"account/internal/store"
 	"account/internal/tasksession"
@@ -127,6 +128,7 @@ type handler struct {
 	agentStatusReader                 agentStatusReader
 	tokenService                      *auth.TokenService
 	oauthProviders                    map[string]auth.OAuthProvider
+	flagdClient                       *ofrep.FlagdClient
 	appleNativeVerifier               *oidc.IDTokenVerifier
 	googleNativeVerifier              *oidc.IDTokenVerifier
 	oauthFrontendURL                  string
@@ -339,6 +341,14 @@ func WithOAuthProviders(providers map[string]auth.OAuthProvider) Option {
 	}
 }
 
+// WithFlagdClient overrides the flagd/OFREP client used for server-side
+// feature-flag gates such as iam.zitadel_sso_enabled.
+func WithFlagdClient(client *ofrep.FlagdClient) Option {
+	return func(h *handler) {
+		h.flagdClient = client
+	}
+}
+
 // WithAppleNativeVerifier configures the OIDC ID token verifier for native
 // Sign in with Apple authentication (audience = iOS bundle ID).
 func WithAppleNativeVerifier(verifier *oidc.IDTokenVerifier) Option {
@@ -514,6 +524,8 @@ func RegisterRoutes(r *gin.Engine, opts ...Option) {
 		opt(h)
 	}
 	h.initAppleOAuthFromEnv()
+	h.initZitadelOAuthFromEnv()
+	h.initFlagdClientFromEnv()
 
 	if h.tokenService != nil && h.store != nil {
 		h.tokenService.SetStore(h.store)

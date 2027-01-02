@@ -39,6 +39,8 @@ type TrustedContext struct {
 	Authenticated bool              `json:"authenticated"`
 	UserID        string            `json:"userId,omitempty"`
 	TenantID      string            `json:"tenantId,omitempty"`
+	Email         string            `json:"email,omitempty"`
+	EmailDomain   string            `json:"email_domain,omitempty"`
 	Role          string            `json:"role"`
 	Plan          string            `json:"plan,omitempty"`
 	IsInternal    bool              `json:"isInternal"`
